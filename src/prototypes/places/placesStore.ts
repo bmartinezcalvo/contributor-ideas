@@ -41,3 +41,58 @@ export const KIND_LABEL: Record<SavedPlace['kind'], string> = {
   home: 'Where I live',
   visited: 'Been there',
 }
+
+/**
+ * The person's plans: articles they mean to visit, in the order they'll visit
+ * them. One plan for "Near me now" (`near`) and one per place they're planning
+ * a visit to (`trip:<place>`). Kept in this browser only.
+ */
+export interface PlanItem {
+  title: string
+  description?: string
+  thumbnail?: string
+  distance: number
+  needs: ('photo' | 'info')[]
+}
+
+const PLANS_KEY = 'protowiki:places-plans'
+
+function readPlans(): Record<string, PlanItem[]> {
+  try {
+    return JSON.parse(localStorage.getItem(PLANS_KEY) ?? '{}')
+  } catch {
+    return {}
+  }
+}
+
+export const plans = ref<Record<string, PlanItem[]>>(readPlans())
+watch(
+  plans,
+  (v) => {
+    try {
+      localStorage.setItem(PLANS_KEY, JSON.stringify(v))
+    } catch {
+      /* storage unavailable */
+    }
+  },
+  { deep: true },
+)
+
+export function togglePlanItem(key: string, item: PlanItem) {
+  const plan = plans.value[key] ?? []
+  plans.value = {
+    ...plans.value,
+    [key]: plan.some((p) => p.title === item.title)
+      ? plan.filter((p) => p.title !== item.title)
+      : [...plan, item],
+  }
+}
+
+/** Put a plan in the order of `titles` (from dragging). */
+export function reorderPlan(key: string, titles: string[]) {
+  const byTitle = new Map((plans.value[key] ?? []).map((p) => [p.title, p]))
+  plans.value = {
+    ...plans.value,
+    [key]: titles.map((t) => byTitle.get(t)).filter((p): p is PlanItem => !!p),
+  }
+}

@@ -4,38 +4,46 @@ import { useRoute } from 'vue-router'
 import {
   CdxButton,
   CdxIcon,
-  CdxInfoChip,
   CdxLookup,
   CdxMessage,
   CdxSelect,
   CdxTab,
   CdxTabs,
-  CdxThumbnail,
   CdxToggleButtonGroup,
 } from '@wikimedia/codex'
 import {
-  cdxIconArticle,
   cdxIconBookmark,
   cdxIconBookmarkOutline,
   cdxIconCalendar,
-  cdxIconCamera,
   cdxIconMapPin,
 } from '@wikimedia/codex-icons'
 
 import ChromeWrapper from '@/components/chrome/ChromeWrapper.vue'
+import DragHandle from '@/components/DragHandle.vue'
 import SpecialPageWrapper from '@/components/SpecialPageWrapper.vue'
+import { useDragReorder } from '@/composables/useDragReorder'
 import { globalSkin } from '@/theme'
 import {
   articlesNear,
   coordinatesOf,
   DEMO_POINT,
-  formatDistance,
   searchPlaces,
   type NearbyArticle,
   type Need,
   type Point,
 } from '../placesApi'
-import { KIND_LABEL, removePlace, savedPlaces, savePlace, type SavedPlace } from '../placesStore'
+import {
+  KIND_LABEL,
+  plans,
+  removePlace,
+  reorderPlan,
+  savedPlaces,
+  savePlace,
+  togglePlanItem,
+  type PlanItem,
+  type SavedPlace,
+} from '../placesStore'
+import PlaceItem from './PlaceItem.vue'
 
 const isMobile = computed(() => globalSkin.value === 'mobile')
 const route = useRoute()
@@ -160,33 +168,46 @@ onMounted(() => {
   }
 })
 
-/* ---- Filters ---- */
+/* ---- Your plan ----
+ * One plan for "Near me now", one per place you're planning a visit to.
+ * Added places move up out of the results into the plan, where you can drag
+ * them into the order you'll visit them in.
+ */
+const planKey = computed(() =>
+  mode.value === 'near' ? 'near' : selectedPlace.value ? `trip:${selectedPlace.value}` : null,
+)
+const plan = computed<PlanItem[]>(() => (planKey.value ? (plans.value[planKey.value] ?? []) : []))
+const planTitles = computed(() => new Set(plan.value.map((p) => p.title)))
+
+function togglePlan(a: PlanItem) {
+  if (!planKey.value) return
+  const { title, description, thumbnail, distance, needs } = a
+  togglePlanItem(planKey.value, { title, description, thumbnail, distance, needs })
+}
+
+/* useDragReorder works on lists of ids; this one list is the plan's titles. */
+const planOrder = computed<Record<string, string[]>>({
+  get: () => ({ plan: plan.value.map((p) => p.title) }),
+  set: (lists) => planKey.value && reorderPlan(planKey.value, lists.plan),
+})
+const { draggingId, startDrag, onHandleKeydown } = useDragReorder('places-plan', planOrder)
+
+/* ---- Filters (over results not already in the plan) ---- */
 type Filter = 'all' | Need
 const filter = ref<Filter>('all')
+const unplanned = computed(() => results.value.filter((r) => !planTitles.value.has(r.title)))
 const count = (f: Filter) =>
-  f === 'all' ? results.value.length : results.value.filter((r) => r.needs.includes(f)).length
+  f === 'all' ? unplanned.value.length : unplanned.value.filter((r) => r.needs.includes(f)).length
 const filtered = computed(() =>
   filter.value === 'all'
-    ? results.value
-    : results.value.filter((r) => r.needs.includes(filter.value as Need)),
+    ? unplanned.value
+    : unplanned.value.filter((r) => r.needs.includes(filter.value as Need)),
 )
 const shown = ref(20)
 watch(results, () => {
   shown.value = 20
   filter.value = 'all'
 })
-
-/* ---- Today's route ---- */
-const routeTitles = ref<string[]>([])
-const toggleRoute = (t: string) =>
-  (routeTitles.value = routeTitles.value.includes(t)
-    ? routeTitles.value.filter((x) => x !== t)
-    : [...routeTitles.value, t])
-
-const articleUrl = (t: string) =>
-  `https://en.wikipedia.org/wiki/${encodeURIComponent(t.replace(/ /g, '_'))}`
-const uploadUrl = (t: string) =>
-  `https://commons.wikimedia.org/wiki/Special:UploadWizard?description=${encodeURIComponent(t)}`
 </script>
 
 <template>
@@ -328,17 +349,54 @@ const uploadUrl = (t: string) =>
         </p>
       </section>
 
-      <!-- Today's route -->
-      <CdxMessage
-        v-if="routeTitles.length"
-        type="notice"
-        :icon="cdxIconMapPin"
-        class="places__route"
+      <!-- Your plan: added places, in the order you'll visit them -->
+      <section
+        v-if="plan.length"
+        class="places__plan"
+        aria-labelledby="places-plan-title"
       >
-        <strong>Your plan:</strong> {{ routeTitles.length }}
-        {{ routeTitles.length === 1 ? 'place' : 'places' }} to visit. Take photos and notes, then
-        come back to add them.
-      </CdxMessage>
+        <h2
+          id="places-plan-title"
+          class="places__plan-title"
+        >
+          <strong>Your plan:</strong> {{ plan.length }}
+          {{ plan.length === 1 ? 'place' : 'places' }} to visit
+        </h2>
+        <p class="places__plan-desc">
+          Visit these places and include what is missing there.
+        </p>
+        <ul
+          class="places__list"
+          data-drag-group="places-plan"
+          data-drag-list="plan"
+        >
+          <li
+            v-for="p in plan"
+            :key="p.title"
+            :data-drag-item="p.title"
+            :class="{ 'places__item--dragging': draggingId === p.title }"
+          >
+            <PlaceItem
+              :place="p"
+              in-plan
+              planned
+              @toggle="togglePlan(p)"
+            >
+              <template
+                v-if="plan.length > 1"
+                #handle
+              >
+                <DragHandle
+                  :id="p.title"
+                  :label="`Move ${p.title}`"
+                  @pointerdown="startDrag(p.title, $event)"
+                  @keydown="onHandleKeydown(p.title, $event)"
+                />
+              </template>
+            </PlaceItem>
+          </li>
+        </ul>
+      </section>
 
       <!-- Results -->
       <CdxMessage
@@ -384,62 +442,12 @@ const uploadUrl = (t: string) =>
           <li
             v-for="a in filtered.slice(0, shown)"
             :key="a.title"
-            class="place"
           >
-            <CdxThumbnail
-              :thumbnail="a.thumbnail ? { url: a.thumbnail } : null"
-              :placeholder-icon="cdxIconCamera"
-              class="place__thumb"
+            <PlaceItem
+              :place="a"
+              :in-plan="false"
+              @toggle="togglePlan(a)"
             />
-            <div class="place__body">
-              <a
-                :href="articleUrl(a.title)"
-                target="_blank"
-                rel="noopener"
-                class="place__title"
-              >{{
-                a.title
-              }}</a>
-              <small
-                v-if="a.description"
-                class="place__desc"
-              >{{ a.description }}</small>
-              <div class="place__meta">
-                <small class="place__dist">{{ formatDistance(a.distance) }}</small>
-                <CdxInfoChip
-                  v-if="a.needs.includes('photo')"
-                  :icon="cdxIconCamera"
-                >
-                  Needs a photo
-                </CdxInfoChip>
-                <CdxInfoChip
-                  v-if="a.needs.includes('info')"
-                  :icon="cdxIconArticle"
-                >
-                  Needs more information
-                </CdxInfoChip>
-              </div>
-              <div class="place__actions">
-                <CdxButton
-                  size="small"
-                  @click="toggleRoute(a.title)"
-                >
-                  <CdxIcon
-                    :icon="routeTitles.includes(a.title) ? cdxIconBookmark : cdxIconBookmarkOutline"
-                  />
-                  {{ routeTitles.includes(a.title) ? 'In your plan' : 'Add to my plan' }}
-                </CdxButton>
-                <a
-                  v-if="a.needs.includes('photo')"
-                  class="cdx-button cdx-button--fake-button cdx-button--fake-button--enabled cdx-button--size-small cdx-button--weight-quiet cdx-button--action-progressive"
-                  :href="uploadUrl(a.title)"
-                  target="_blank"
-                  rel="noopener"
-                >
-                  <CdxIcon :icon="cdxIconCamera" /> I have a photo
-                </a>
-              </div>
-            </div>
           </li>
         </ul>
         <CdxButton
@@ -480,8 +488,7 @@ const uploadUrl = (t: string) =>
   margin-bottom: 0;
   color: var(--color-subtle);
 }
-.places__msg,
-.places__route {
+.places__msg {
   margin: var(--spacing-75) 0;
 }
 .places__radius {
@@ -544,40 +551,36 @@ const uploadUrl = (t: string) =>
   display: none;
 }
 .places__list {
+  container: places-list / inline-size;
   list-style: none;
   margin: var(--spacing-75) 0 0;
   padding: 0;
 }
-.place {
-  display: flex;
-  gap: var(--spacing-75);
+.places__list > li {
   margin: 0;
-  padding: var(--spacing-75) 0;
-  border-bottom: var(--border-width-base) var(--border-style-base) var(--border-color-subtle);
 }
-.place__body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-25);
+.places__plan {
+  margin: var(--spacing-150) 0;
 }
-.place__title {
-  font-weight: var(--font-weight-bold);
+/* Codex body text: the plan reads as a part of the page, not a new section heading. */
+.places__plan-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-medium);
+  color: var(--color-base);
 }
-.place__desc,
-.place__dist {
-  color: var(--color-subtle);
+.places__plan-desc {
+  margin: var(--spacing-25) 0 0;
 }
-.place__meta,
-.place__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-50);
-}
-.place__actions {
-  margin-top: var(--spacing-25);
+/* The place being moved: lifted, so it reads as picked up. */
+.places__item--dragging {
+  position: relative;
+  z-index: 1;
+  box-shadow: var(--box-shadow-large);
 }
 .places__more {
   margin-top: var(--spacing-100);

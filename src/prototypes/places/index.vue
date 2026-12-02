@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { CdxButton } from '@wikimedia/codex'
 import { cdxIconMapPin } from '@wikimedia/codex-icons'
+
+import DragHandle from '@/components/DragHandle.vue'
+import { useDragReorder } from '@/composables/useDragReorder'
 
 import ChromeWrapper from '@/components/chrome/ChromeWrapper.vue'
 import SpecialPageWrapper from '@/components/SpecialPageWrapper.vue'
@@ -60,6 +65,75 @@ function onMentorMenuSelect(value: string | number): void {
   if (value === 'opt-out') optOutOfMentor()
   if (value === 'get-mentor') assignMentor()
 }
+
+/* ---- Movable modules ----
+ * Two columns the person arranges by dragging a module's handle (or with the
+ * arrow keys on it). The main column is the large one: modules there show
+ * images. The side column is the small one: modules there go without images
+ * to take less room. The arrangement is kept in this browser.
+ */
+type ColumnKey = 'main' | 'side'
+const DEFAULT_LAYOUT: Record<ColumnKey, string[]> = {
+  main: ['suggested-edits', 'daily-reads', 'review-changes', 'active-discussions'],
+  side: ['impact', 'places', 'mentor'],
+}
+const LAYOUT_KEY = 'protowiki:places-home-layout'
+
+function readLayout(): Record<string, string[]> {
+  const fallback = { main: [...DEFAULT_LAYOUT.main], side: [...DEFAULT_LAYOUT.side] }
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null')
+    if (!saved || !Array.isArray(saved.main) || !Array.isArray(saved.side)) return fallback
+    const known = new Set([...DEFAULT_LAYOUT.main, ...DEFAULT_LAYOUT.side])
+    const layout = {
+      main: saved.main.filter((id: string) => known.has(id)),
+      side: saved.side.filter((id: string) => known.has(id)),
+    }
+    // Modules added since the layout was saved go to their default column.
+    for (const column of ['main', 'side'] as ColumnKey[]) {
+      for (const id of DEFAULT_LAYOUT[column]) {
+        if (!layout.main.includes(id) && !layout.side.includes(id)) layout[column].push(id)
+      }
+    }
+    return layout
+  } catch {
+    return fallback
+  }
+}
+
+const layout = ref<Record<string, string[]>>(readLayout())
+watch(layout, (value) => {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(value))
+  } catch {
+    /* storage unavailable: the arrangement lasts until reload */
+  }
+})
+
+const { draggingId, startDrag, onHandleKeydown } = useDragReorder('home-modules', layout)
+
+const MODULE_TITLES: Record<string, string> = {
+  'suggested-edits': 'Suggested edits',
+  'daily-reads': 'Daily reads',
+  'review-changes': 'Review changes',
+  'active-discussions': 'Active discussions',
+  places: 'Places that need you',
+  impact: 'Your impact',
+}
+const moduleTitle = (id: string) => (id === 'mentor' ? mentorTitle.value : MODULE_TITLES[id])
+
+function isModuleShown(id: string): boolean {
+  if (id === 'review-changes' || id === 'active-discussions') return showEditorModules.value
+  return true
+}
+
+const columns = computed(() => [
+  { key: 'main' as ColumnKey, size: 'large' as const },
+  { key: 'side' as ColumnKey, size: 'small' as const },
+])
+
+const router = useRouter()
+const viewAllPlaces = () => router.push('/places/explore')
 </script>
 
 <template>
@@ -75,74 +149,75 @@ function onMentorMenuSelect(value: string | number): void {
         class="home-columns"
         :class="{ 'home-columns--split': isSplit }"
       >
-        <div class="home-modules home-modules--main">
-          <HomeSectionFrame
-            id="suggested-edits"
-            title="Suggested edits"
+        <div
+          v-for="column in columns"
+          :key="column.key"
+          class="home-modules"
+          :class="[`home-modules--${column.key}`, `home-modules--${column.size}`]"
+          data-drag-group="home-modules"
+          :data-drag-list="column.key"
+        >
+          <template
+            v-for="id in layout[column.key]"
+            :key="id"
           >
-            <template #actions>
-              <HomeModuleMenu :menu="SUGGESTED_EDITS_MENU" />
-            </template>
-            <HomeSuggestedEdits />
-          </HomeSectionFrame>
+            <div
+              v-if="isModuleShown(id)"
+              class="home-module-slot"
+              :class="{ 'home-module-slot--dragging': draggingId === id }"
+              :data-drag-item="id"
+            >
+              <HomeSectionFrame
+                :id="id"
+                :title="moduleTitle(id)"
+              >
+                <template #actions>
+                  <CdxButton
+                    v-if="id === 'places'"
+                    action="progressive"
+                    weight="quiet"
+                    @click="viewAllPlaces"
+                  >
+                    View all
+                  </CdxButton>
+                  <HomeModuleMenu
+                    v-if="id === 'suggested-edits'"
+                    :menu="SUGGESTED_EDITS_MENU"
+                  />
+                  <HomeModuleMenu
+                    v-else-if="id === 'daily-reads'"
+                    :menu="DAILY_READS_MENU"
+                  />
+                  <HomeModuleMenu
+                    v-else-if="id === 'review-changes'"
+                    :menu="REVIEW_CHANGES_MENU"
+                  />
+                  <HomeModuleMenu
+                    v-else-if="id === 'mentor'"
+                    :menu="mentorMenu"
+                    @select="onMentorMenuSelect"
+                  />
+                  <DragHandle
+                    :id="id"
+                    :label="`Move ${moduleTitle(id)}`"
+                    @pointerdown="startDrag(id, $event)"
+                    @keydown="onHandleKeydown(id, $event)"
+                  />
+                </template>
 
-          <HomeSectionFrame
-            id="daily-reads"
-            title="Daily reads"
-          >
-            <template #actions>
-              <HomeModuleMenu :menu="DAILY_READS_MENU" />
-            </template>
-            <HomeDailyReads />
-          </HomeSectionFrame>
-
-          <HomeSectionFrame
-            v-if="showEditorModules"
-            id="review-changes"
-            title="Review changes"
-          >
-            <template #actions>
-              <HomeModuleMenu :menu="REVIEW_CHANGES_MENU" />
-            </template>
-            <HomeReviewChanges />
-          </HomeSectionFrame>
-
-          <HomeSectionFrame
-            v-if="showEditorModules"
-            id="active-discussions"
-            title="Active discussions"
-          >
-            <HomeActiveDiscussions />
-          </HomeSectionFrame>
-        </div>
-
-        <div class="home-modules home-modules--side">
-          <HomeSectionFrame
-            id="places"
-            title="Places that need you"
-          >
-            <PlacesModule />
-          </HomeSectionFrame>
-
-          <HomeSectionFrame
-            id="impact"
-            title="Your impact"
-          >
-            <HomeImpact />
-          </HomeSectionFrame>
-
-          <HomeSectionFrame
-            id="mentor"
-            :title="mentorTitle"
-          >
-            <template #actions>
-              <HomeModuleMenu
-                :menu="mentorMenu"
-                @select="onMentorMenuSelect"
-              />
-            </template>
-            <HomeMentor />
-          </HomeSectionFrame>
+                <HomeSuggestedEdits v-if="id === 'suggested-edits'" />
+                <HomeDailyReads v-else-if="id === 'daily-reads'" />
+                <HomeReviewChanges v-else-if="id === 'review-changes'" />
+                <HomeActiveDiscussions v-else-if="id === 'active-discussions'" />
+                <PlacesModule
+                  v-else-if="id === 'places'"
+                  :size="column.size"
+                />
+                <HomeImpact v-else-if="id === 'impact'" />
+                <HomeMentor v-else-if="id === 'mentor'" />
+              </HomeSectionFrame>
+            </div>
+          </template>
         </div>
       </div>
     </SpecialPageWrapper>
@@ -172,6 +247,32 @@ function onMentorMenuSelect(value: string | number): void {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-200);
+  /* An emptied column stays a place to drop modules back into. */
+  min-height: var(--size-800);
+}
+
+.home-module-slot {
+  min-width: 0;
+  border-radius: var(--border-radius-base);
+  transition: box-shadow var(--transition-duration-base);
+}
+
+/* The module being moved: lifted, so it reads as picked up. */
+.home-module-slot--dragging {
+  outline: var(--border-width-thick) var(--border-style-base) var(--border-color-progressive);
+  outline-offset: var(--spacing-50);
+  box-shadow: var(--box-shadow-large);
+  background-color: var(--background-color-base);
+}
+
+.home-module-slot :deep(.home-section-frame__actions) {
+  gap: var(--spacing-25);
+}
+
+/* Small column: modules go without images to take less room. */
+.home-modules--small :deep(.home-article-cards .cdx-card__thumbnail),
+.home-modules--small :deep(.home-card-skeleton__image) {
+  display: none;
 }
 
 /* Each desktop module is a block of cards, so it needs a wider break between. */

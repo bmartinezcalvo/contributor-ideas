@@ -95,6 +95,12 @@ function onSearchFocusOut(event: FocusEvent): void {
 }
 const trimmedUsername = computed(() => (props.username ?? '').trim())
 const showChromeUsernameLink = computed(() => trimmedUsername.value.length > 0)
+
+/** The username opens the Homepage (the Places prototype's Home), keeping appearance query params. */
+const homepageLocation = computed(() => ({
+  path: '/places',
+  query: preservedQueryFromLocationQuery(route.query),
+}))
 const isLoggedOut = computed(() => user.value === 'logged-out')
 
 const desktopWordmarkSrc = computed(() => props.wordmarkSrc ?? WIKIPEDIA_WORDMARK_EN)
@@ -251,8 +257,8 @@ function goToSavedPages(): void {
           <a
             v-else-if="showChromeUsernameLink"
             class="vector-chrome-header__text-link vector-chrome-header__username-display"
-            href="#"
-            @click.prevent
+            :href="router.resolve(homepageLocation).href"
+            @click.prevent="router.push(homepageLocation)"
           >
             {{ trimmedUsername }}
           </a>

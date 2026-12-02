@@ -122,3 +122,32 @@ export const DEMO_POINT: Point & { label: string } = {
   lon: -3.7035,
   label: 'Puerta del Sol, Madrid',
 }
+
+/** Lead-image thumbnails by title (titles without one are left out). */
+export async function thumbnailsOf(
+  titles: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  if (!titles.length) return {}
+  const data = await api(
+    {
+      action: 'query',
+      titles: titles.slice(0, 50).join('|'),
+      prop: 'pageimages',
+      piprop: 'thumbnail',
+      pithumbsize: '160',
+      redirects: '1',
+    },
+    signal,
+  )
+  // Map redirect/normalized titles back to the ones asked for.
+  const back = new Map<string, string>()
+  for (const r of [...(data.query?.normalized ?? []), ...(data.query?.redirects ?? [])]) {
+    back.set(r.to, back.get(r.from) ?? r.from)
+  }
+  const out: Record<string, string> = {}
+  for (const pg of data.query?.pages ?? []) {
+    if (pg.thumbnail?.source) out[back.get(pg.title) ?? pg.title] = pg.thumbnail.source
+  }
+  return out
+}

@@ -2,11 +2,35 @@
 /** Home module: the person's places, and how many nearby articles need something. */
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { CdxButton, CdxIcon } from '@wikimedia/codex'
+import { CdxButton, CdxIcon, CdxThumbnail } from '@wikimedia/codex'
 import { cdxIconCamera, cdxIconMapPin, cdxIconNext } from '@wikimedia/codex-icons'
 
-import { articlesNear, coordinatesOf } from './placesApi'
+import { articlesNear, coordinatesOf, thumbnailsOf } from './placesApi'
 import { KIND_LABEL, savedPlaces } from './placesStore'
+
+const props = withDefaults(
+  defineProps<{
+    /** `large` (main Home column): rows with the place's image. `small` (side column): text only. */
+    size?: 'large' | 'small'
+  }>(),
+  { size: 'small' },
+)
+
+const thumbnails = ref<Record<string, string>>({})
+async function loadThumbnails() {
+  if (props.size !== 'large') return
+  const missing = savedPlaces.value
+    .slice(0, 3)
+    .map((p) => p.title)
+    .filter((t) => !(t in thumbnails.value))
+  if (!missing.length) return
+  try {
+    thumbnails.value = { ...thumbnails.value, ...(await thumbnailsOf(missing)) }
+  } catch {
+    /* no images, the rows still work */
+  }
+}
+watch(() => [props.size, savedPlaces.value.length], loadThumbnails, { immediate: true })
 
 const EXPLORE = '/places/explore'
 const router = useRouter()
@@ -33,7 +57,10 @@ const go = (query: Record<string, string> = {}) => router.push({ path: EXPLORE, 
 </script>
 
 <template>
-  <div class="places-module">
+  <div
+    class="places-module"
+    :class="`places-module--${size}`"
+  >
     <template v-if="!savedPlaces.length">
       <p class="places-module__text">
         Going somewhere, or got a free day? Tell us where, and we'll show you places whose articles
@@ -65,6 +92,12 @@ const go = (query: Record<string, string> = {}) => router.push({ path: EXPLORE, 
             class="places-module__row"
             @click="go({ place: p.title })"
           >
+            <CdxThumbnail
+              v-if="size === 'large'"
+              :thumbnail="thumbnails[p.title] ? { url: thumbnails[p.title] } : null"
+              :placeholder-icon="cdxIconMapPin"
+              class="places-module__thumb"
+            />
             <span class="places-module__name">
               <strong>{{ p.title }}</strong>
               <small>{{ KIND_LABEL[p.kind] }}</small>
@@ -138,6 +171,12 @@ const go = (query: Record<string, string> = {}) => router.push({ path: EXPLORE, 
   font: inherit;
   text-align: start;
   cursor: pointer;
+}
+.places-module--large .places-module__row {
+  padding: var(--spacing-75) 0;
+}
+.places-module--large .places-module__thumb {
+  flex-shrink: 0;
 }
 .places-module__name {
   flex: 1;
