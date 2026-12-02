@@ -5,10 +5,16 @@ import {
   CdxButton,
   CdxField,
   CdxProgressBar,
+  CdxRadio,
   CdxSelect,
+  CdxTab,
+  CdxTabs,
   CdxTextInput,
   CdxTooltip as vTooltip,
 } from '@wikimedia/codex'
+import { useRoute, useRouter } from 'vue-router'
+
+import { preservedQueryFromLocationQuery } from '@/appearance'
 
 import { useConfig } from '@/composables/useConfig'
 import { usePageListFieldUiState } from '@/composables/usePageListFieldUiState'
@@ -260,6 +266,34 @@ const editedPagesText = computed({
 
 const realEditedPagesLoading = computed(() => user.value === 'real' && realEditedPages.loading.value)
 
+const activeTab = ref('user-type')
+
+const route = useRoute()
+const router = useRouter()
+
+const prototypeRadios = [
+  { label: 'Contributions', value: '/contributions' },
+  { label: 'Ask for second opinion', value: '/second-opinion' },
+  { label: 'Places where you are needed', value: '/places' },
+]
+
+const DEFAULT_PROTOTYPE = '/second-opinion'
+
+function prototypeFromPath(path: string): string {
+  const match = prototypeRadios.find(
+    (radio) => path === radio.value || path.startsWith(`${radio.value}/`),
+  )
+  return match ? match.value : DEFAULT_PROTOTYPE
+}
+
+const selectedPrototype = computed({
+  get: () => prototypeFromPath(route.path),
+  set: (path: string) => {
+    if (route.path === path) return
+    void router.push({ path, query: preservedQueryFromLocationQuery(route.query) })
+  },
+})
+
 async function onRefreshRealEditedPages(): Promise<void> {
   await commitRealUserIdentityIfDirty()
   await realEditedPages.refresh()
@@ -269,155 +303,173 @@ async function onRefreshRealEditedPages(): Promise<void> {
 <template>
   <div class="settings-panel user-settings-panel">
     <div class="settings-panel__intro">
-      <h2 class="settings-panel__title">Mock user settings</h2>
+      <h2 class="settings-panel__title">Mock settings</h2>
       <p class="settings-panel__description">
         Preview supported prototypes from the perspective of different users.
       </p>
     </div>
-    <form class="user-settings-panel__fields" autocomplete="off" @submit.prevent>
-      <CdxField>
-        <template #label>Preset</template>
-        <div class="settings-panel__row">
-          <CdxSelect
-            v-model:selected="user"
-            class="settings-panel__input"
-            :menu-items="userMenuItems"
-            default-label="New user"
-          />
-          <CdxButton
-            v-tooltip="!isCurrentUserPageListsModified ? 'Already set to default' : undefined"
-            weight="quiet"
-            :disabled="!isCurrentUserPageListsModified"
-            @click="
-              () => {
-                resetCurrentUserPageLists()
-                clearPageListUiState()
-                if (user === 'real') {
-                  syncRealUserIdentityBaseline()
-                  void realEditedPages.refresh()
-                }
-              }
-            "
-          >
-            Reset
-          </CdxButton>
-        </div>
-      </CdxField>
-      <CdxField class="user-settings-panel__wiki-field">
-        <template #label>Wiki</template>
-        <CdxTextInput
-          v-model="lang"
-          class="settings-panel__input"
-          @blur="onWikiFieldBlur"
-          @keydown="(event) => event.key === 'Enter' && onRealUserIdentityEnter(event)"
-        />
-      </CdxField>
-      <CdxField v-if="user !== 'logged-out' && user !== 'real'">
-        <template #label>Edits</template>
-        <CdxSelect
-          v-model:selected="mockEditorEditCount"
-          class="settings-panel__input"
-          :menu-items="CONFIG_MOCK_EDITOR_EDIT_COUNT_SELECT_ITEMS"
-        />
-      </CdxField>
-      <CdxField v-if="user === 'real'">
-        <template #label>Username</template>
-        <CdxTextInput
-          v-model="realUsername"
-          class="settings-panel__input"
-          @blur="onRealUserIdentityBlur"
-          @keydown="(event) => event.key === 'Enter' && onRealUserIdentityEnter(event)"
-        />
-      </CdxField>
-      <template v-if="user !== 'logged-out'">
-        <CdxField :status="pageListFieldStatus('editedPages')">
-          <template #label>Edited articles</template>
-          <template v-if="user === 'real'" #description>
-            {{ realUserEditedPagesDescription }}
-          </template>
-          <div v-if="user === 'real'" class="settings-panel__row">
+    <CdxTabs v-model:active="activeTab" class="user-settings-panel__tabs">
+      <CdxTab name="user-type" label="User type">
+        <form class="user-settings-panel__fields" autocomplete="off" @submit.prevent>
+          <CdxField>
+            <template #label>Preset</template>
+            <div class="settings-panel__row">
+              <CdxSelect
+                v-model:selected="user"
+                class="settings-panel__input"
+                :menu-items="userMenuItems"
+                default-label="New user"
+              />
+              <CdxButton
+                v-tooltip="!isCurrentUserPageListsModified ? 'Already set to default' : undefined"
+                weight="quiet"
+                :disabled="!isCurrentUserPageListsModified"
+                @click="
+                  () => {
+                    resetCurrentUserPageLists()
+                    clearPageListUiState()
+                    if (user === 'real') {
+                      syncRealUserIdentityBaseline()
+                      void realEditedPages.refresh()
+                    }
+                  }
+                "
+              >
+                Reset
+              </CdxButton>
+            </div>
+          </CdxField>
+          <CdxField class="user-settings-panel__wiki-field">
+            <template #label>Wiki</template>
             <CdxTextInput
-              v-model="editedPagesText"
-              v-bind="pageListInputAttrs"
+              v-model="lang"
               class="settings-panel__input"
-              disabled
-              readonly
+              @blur="onWikiFieldBlur"
+              @keydown="(event) => event.key === 'Enter' && onRealUserIdentityEnter(event)"
             />
-            <CdxButton
-              weight="quiet"
-              :disabled="realEditedPagesLoading"
-              @click="() => void onRefreshRealEditedPages()"
-            >
-              Refresh
-            </CdxButton>
-          </div>
-          <CdxTextInput
-            v-else
-            v-model="editedPagesText"
-            v-bind="pageListInputAttrs"
-            class="settings-panel__input"
-            :disabled="isNormalizingPageList('editedPages')"
-            @blur="onPageListFieldBlur('editedPages')"
-            @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('editedPages', event)"
-          />
-          <template v-if="realEditedPagesLoading" #help-text>
-            <CdxProgressBar inline aria-label="Loading edited articles from Wikipedia" />
+          </CdxField>
+          <CdxField v-if="user !== 'logged-out' && user !== 'real'">
+            <template #label>Edits</template>
+            <CdxSelect
+              v-model:selected="mockEditorEditCount"
+              class="settings-panel__input"
+              :menu-items="CONFIG_MOCK_EDITOR_EDIT_COUNT_SELECT_ITEMS"
+            />
+          </CdxField>
+          <CdxField v-if="user === 'real'">
+            <template #label>Username</template>
+            <CdxTextInput
+              v-model="realUsername"
+              class="settings-panel__input"
+              @blur="onRealUserIdentityBlur"
+              @keydown="(event) => event.key === 'Enter' && onRealUserIdentityEnter(event)"
+            />
+          </CdxField>
+          <template v-if="user !== 'logged-out'">
+            <CdxField :status="pageListFieldStatus('editedPages')">
+              <template #label>Edited articles</template>
+              <template v-if="user === 'real'" #description>
+                {{ realUserEditedPagesDescription }}
+              </template>
+              <div v-if="user === 'real'" class="settings-panel__row">
+                <CdxTextInput
+                  v-model="editedPagesText"
+                  v-bind="pageListInputAttrs"
+                  class="settings-panel__input"
+                  disabled
+                  readonly
+                />
+                <CdxButton
+                  weight="quiet"
+                  :disabled="realEditedPagesLoading"
+                  @click="() => void onRefreshRealEditedPages()"
+                >
+                  Refresh
+                </CdxButton>
+              </div>
+              <CdxTextInput
+                v-else
+                v-model="editedPagesText"
+                v-bind="pageListInputAttrs"
+                class="settings-panel__input"
+                :disabled="isNormalizingPageList('editedPages')"
+                @blur="onPageListFieldBlur('editedPages')"
+                @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('editedPages', event)"
+              />
+              <template v-if="realEditedPagesLoading" #help-text>
+                <CdxProgressBar inline aria-label="Loading edited articles from Wikipedia" />
+              </template>
+              <template v-else-if="isNormalizingPageList('editedPages')" #help-text>
+                <CdxProgressBar inline aria-label="Resolving page titles" />
+              </template>
+              <template v-else-if="pageListNotFoundMessages('editedPages').length" #help-text>
+                <ul class="user-settings-panel__page-list-errors" role="alert">
+                  <li v-for="message in pageListNotFoundMessages('editedPages')" :key="message">
+                    {{ message }}
+                  </li>
+                </ul>
+              </template>
+            </CdxField>
+            <CdxField :status="pageListFieldStatus('readingList')">
+              <template #label>Saved</template>
+              <CdxTextInput
+                v-model="readingListText"
+                v-bind="pageListInputAttrs"
+                class="settings-panel__input"
+                :disabled="isNormalizingPageList('readingList')"
+                @blur="onPageListFieldBlur('readingList')"
+                @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('readingList', event)"
+              />
+              <template v-if="isNormalizingPageList('readingList')" #help-text>
+                <CdxProgressBar inline aria-label="Resolving page titles" />
+              </template>
+              <template v-else-if="pageListNotFoundMessages('readingList').length" #help-text>
+                <ul class="user-settings-panel__page-list-errors" role="alert">
+                  <li v-for="message in pageListNotFoundMessages('readingList')" :key="message">
+                    {{ message }}
+                  </li>
+                </ul>
+              </template>
+            </CdxField>
+            <CdxField :status="pageListFieldStatus('watchlist')">
+              <template #label>Watchlist</template>
+              <CdxTextInput
+                v-model="watchlistText"
+                v-bind="pageListInputAttrs"
+                class="settings-panel__input"
+                :disabled="isNormalizingPageList('watchlist')"
+                @blur="onPageListFieldBlur('watchlist')"
+                @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('watchlist', event)"
+              />
+              <template v-if="isNormalizingPageList('watchlist')" #help-text>
+                <CdxProgressBar inline aria-label="Resolving page titles" />
+              </template>
+              <template v-else-if="pageListNotFoundMessages('watchlist').length" #help-text>
+                <ul class="user-settings-panel__page-list-errors" role="alert">
+                  <li v-for="message in pageListNotFoundMessages('watchlist')" :key="message">
+                    {{ message }}
+                  </li>
+                </ul>
+              </template>
+            </CdxField>
           </template>
-          <template v-else-if="isNormalizingPageList('editedPages')" #help-text>
-            <CdxProgressBar inline aria-label="Resolving page titles" />
-          </template>
-          <template v-else-if="pageListNotFoundMessages('editedPages').length" #help-text>
-            <ul class="user-settings-panel__page-list-errors" role="alert">
-              <li v-for="message in pageListNotFoundMessages('editedPages')" :key="message">
-                {{ message }}
-              </li>
-            </ul>
-          </template>
+        </form>
+      </CdxTab>
+      <CdxTab name="prototypes" label="Prototypes">
+        <CdxField :is-fieldset="true" class="user-settings-panel__prototypes">
+          <template #label>Ideas to improve contributions</template>
+          <CdxRadio
+            v-for="radio in prototypeRadios"
+            :key="radio.value"
+            v-model="selectedPrototype"
+            name="mock-settings-prototype"
+            :input-value="radio.value"
+          >
+            {{ radio.label }}
+          </CdxRadio>
         </CdxField>
-        <CdxField :status="pageListFieldStatus('readingList')">
-          <template #label>Saved</template>
-          <CdxTextInput
-            v-model="readingListText"
-            v-bind="pageListInputAttrs"
-            class="settings-panel__input"
-            :disabled="isNormalizingPageList('readingList')"
-            @blur="onPageListFieldBlur('readingList')"
-            @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('readingList', event)"
-          />
-          <template v-if="isNormalizingPageList('readingList')" #help-text>
-            <CdxProgressBar inline aria-label="Resolving page titles" />
-          </template>
-          <template v-else-if="pageListNotFoundMessages('readingList').length" #help-text>
-            <ul class="user-settings-panel__page-list-errors" role="alert">
-              <li v-for="message in pageListNotFoundMessages('readingList')" :key="message">
-                {{ message }}
-              </li>
-            </ul>
-          </template>
-        </CdxField>
-        <CdxField :status="pageListFieldStatus('watchlist')">
-          <template #label>Watchlist</template>
-          <CdxTextInput
-            v-model="watchlistText"
-            v-bind="pageListInputAttrs"
-            class="settings-panel__input"
-            :disabled="isNormalizingPageList('watchlist')"
-            @blur="onPageListFieldBlur('watchlist')"
-            @keydown="(event) => event.key === 'Enter' && onPageListFieldEnter('watchlist', event)"
-          />
-          <template v-if="isNormalizingPageList('watchlist')" #help-text>
-            <CdxProgressBar inline aria-label="Resolving page titles" />
-          </template>
-          <template v-else-if="pageListNotFoundMessages('watchlist').length" #help-text>
-            <ul class="user-settings-panel__page-list-errors" role="alert">
-              <li v-for="message in pageListNotFoundMessages('watchlist')" :key="message">
-                {{ message }}
-              </li>
-            </ul>
-          </template>
-        </CdxField>
-      </template>
-    </form>
+      </CdxTab>
+    </CdxTabs>
   </div>
 </template>
 
@@ -433,6 +485,14 @@ async function onRefreshRealEditedPages(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-100);
+}
+
+.user-settings-panel__tabs {
+  width: 100%;
+}
+
+.user-settings-panel__tabs :deep(.cdx-tab) {
+  padding-top: var(--spacing-100);
 }
 
 .user-settings-panel__wiki-field {

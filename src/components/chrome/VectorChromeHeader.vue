@@ -308,7 +308,7 @@ function goToSavedPages(): void {
                 <template #default="{ toggle, open }">
                   <CdxButton
                     weight="quiet"
-                    aria-label="Mock user settings"
+                    aria-label="Mock settings"
                     aria-haspopup="dialog"
                     :aria-expanded="open"
                     @click="toggle"

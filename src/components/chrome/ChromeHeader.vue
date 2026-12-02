@@ -89,7 +89,7 @@ const minervaUserSettingsComponent = defineComponent({
             {
               weight: 'quiet',
               size: 'large',
-              'aria-label': 'Mock user settings',
+              'aria-label': 'Mock settings',
               'aria-haspopup': 'dialog',
               'aria-expanded': open,
               onClick: toggle,

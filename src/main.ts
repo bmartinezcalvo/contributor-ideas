@@ -55,6 +55,13 @@ async function bootstrap(): Promise<void> {
     routes,
   })
 
+  // Root opens the Second opinion prototype; the gallery lives at `/?gallery`.
+  router.beforeEach((to) => {
+    if (to.path === '/' && !('gallery' in to.query)) {
+      return { path: '/second-opinion', query: to.query, hash: to.hash, replace: true }
+    }
+  })
+
   wireAppearanceRouter(router)
   syncGithubPagesPreviewRoute(router)
 
