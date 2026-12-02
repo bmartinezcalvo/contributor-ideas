@@ -304,13 +304,13 @@ async function onRefreshRealEditedPages(): Promise<void> {
   <div class="settings-panel user-settings-panel">
     <div class="settings-panel__intro">
       <h2 class="settings-panel__title">Mock settings</h2>
-      <p class="settings-panel__description">
-        Preview supported prototypes from the perspective of different users.
-      </p>
     </div>
     <CdxTabs v-model:active="activeTab" class="user-settings-panel__tabs">
       <CdxTab name="user-type" label="User type">
         <form class="user-settings-panel__fields" autocomplete="off" @submit.prevent>
+          <p class="settings-panel__description">
+            Preview supported prototypes from the perspective of different users.
+          </p>
           <CdxField>
             <template #label>Preset</template>
             <div class="settings-panel__row">
