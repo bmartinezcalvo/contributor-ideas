@@ -333,3 +333,16 @@ hr {
   padding-bottom: var(--spacing-50, 8px);
   border-bottom: 1px solid var(--border-color-subtle, #c8ccd1);
 }
+
+/* useDragReorder: the whole item is the drag surface (Codex cursor tokens). */
+.drag-reorder-item {
+  cursor: var(--cursor-grab);
+  /* No iOS link callout on the press-and-hold that starts a touch drag. */
+  -webkit-touch-callout: none;
+}
+
+body.is-drag-reordering,
+body.is-drag-reordering * {
+  cursor: var(--cursor-grabbing) !important;
+  user-select: none;
+}

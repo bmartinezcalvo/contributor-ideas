@@ -54,6 +54,8 @@ export const SUGGESTION_TYPES = [
   { id: 'externalLink', label: 'Remove external link' },
   { id: 'headingLevel', label: 'Adjust heading level' },
   { id: 'imageCaption', label: 'Add image caption' },
+  { id: 'addImage', label: 'Add an image (places)' },
+  { id: 'addInformation', label: 'Add more information (places)' },
   { id: 'suggestedLink', label: 'Add a link' },
   { id: 'textMatch-cliches', label: 'Cliches and idioms' },
   { id: 'textMatch-relative-time-ref', label: 'Relative time references' },
@@ -537,6 +539,70 @@ export function detectImageCaption(d: DetectContext): Finding[] {
     })
   })
   return out
+}
+
+// ── Places: addImage / addInformation ───────────────────────────────────────
+// Only for an article opened from "Places that need you" (`placeTasks`): the
+// same "needs" the places list shows — no lead image, or a short page.
+
+const SHORT_PAGE_WORDS = 400
+
+/** Top-level paragraphs with text, in order. */
+function textParagraphs(d: DetectContext): Element[] {
+  return d.blocks
+    .filter((b) => b.isTopLevelParagraph && (b.block.textContent ?? '').trim())
+    .map((b) => b.block)
+}
+
+export function detectAddImage(d: DetectContext): Finding[] {
+  if (d.isDisambiguationPage) return []
+  // A photo of the place: maps, flags and icons don't count (as the lead image
+  // the places list checks, from PageImages).
+  const isPhoto = (img: Element) =>
+    !img.closest('.mw-kartographer-container, .mw-kartographer-map, .locmap, .location-map') &&
+    Number(img.getAttribute('width') ?? 0) >= 100
+  const leadBlocks = d.blocks.filter((b) => b.isLead).map((b) => b.block)
+  const hasLeadImage =
+    leadBlocks.some((el) => [...el.querySelectorAll('img')].some(isPhoto)) ||
+    [...d.ctx.root.querySelectorAll('.infobox img')].some(isPhoto)
+  if (hasLeadImage) return []
+  const first = textParagraphs(d)[0]
+  if (!first) return []
+  return [
+    {
+      id: nextId('addImage'),
+      type: 'addImage',
+      mode: 'suggestion',
+      title: S.addImage.title,
+      descriptionHtml: S.addImage.description,
+      choices: [{ action: 'edit', label: S.addImage.accept }, DISMISS],
+      ranges: [contentsRange(first)],
+      element: first,
+    },
+  ]
+}
+
+export function detectAddInformation(d: DetectContext): Finding[] {
+  if (d.isDisambiguationPage) return []
+  const paragraphs = textParagraphs(d)
+  if (!paragraphs.length) return []
+  const words = paragraphs.reduce((n, p) => n + countWords(p.textContent ?? ''), 0)
+  if (words > SHORT_PAGE_WORDS) return []
+  // Where to add: after the last paragraph of text.
+  const last = paragraphs[paragraphs.length - 1]
+  return [
+    {
+      id: nextId('addInformation'),
+      type: 'addInformation',
+      mode: 'suggestion',
+      title: S.addInformation.title,
+      descriptionHtml: S.addInformation.description,
+      choices: [{ action: 'edit', label: S.addInformation.accept }, DISMISS],
+      ranges: [contentsRange(last)],
+      element: last,
+      data: { block: last },
+    },
+  ]
 }
 
 // ── suggestedLink ────────────────────────────────────────────────────────────
@@ -1065,6 +1131,8 @@ export interface DetectOptions {
   atLeast25Edits?: boolean
   /** Skip the slow, API-based detectors (used to count candidates while loading). */
   syncOnly?: boolean
+  /** Opened from "Places that need you": also look for `addImage` / `addInformation`. */
+  placeTasks?: boolean
 }
 
 /** Every suggestion on the page, sorted like `EditCheckAction.static.compareStarts`. */
@@ -1088,6 +1156,7 @@ export async function detectSuggestions(
     ...detectFakeHeading(d),
     ...(options.atLeast25Edits !== false ? detectLeadLength(d) : []),
     ...detectRedirect(d),
+    ...(options.placeTasks ? [...detectAddImage(d), ...detectAddInformation(d)] : []),
   ]
   let all = sync
   if (!options.syncOnly) {

@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { CdxButton } from '@wikimedia/codex'
 import { cdxIconMapPin } from '@wikimedia/codex-icons'
 
-import DragHandle from '@/components/DragHandle.vue'
 import { useDragReorder } from '@/composables/useDragReorder'
 
 import ChromeWrapper from '@/components/chrome/ChromeWrapper.vue'
@@ -110,7 +107,7 @@ watch(layout, (value) => {
   }
 })
 
-const { draggingId, startDrag, onHandleKeydown } = useDragReorder('home-modules', layout)
+const { draggingId, startDrag, onItemKeydown } = useDragReorder('home-modules', layout)
 
 const MODULE_TITLES: Record<string, string> = {
   'suggested-edits': 'Suggested edits',
@@ -131,9 +128,6 @@ const columns = computed(() => [
   { key: 'main' as ColumnKey, size: 'large' as const },
   { key: 'side' as ColumnKey, size: 'small' as const },
 ])
-
-const router = useRouter()
-const viewAllPlaces = () => router.push('/places/explore')
 </script>
 
 <template>
@@ -163,23 +157,21 @@ const viewAllPlaces = () => router.push('/places/explore')
           >
             <div
               v-if="isModuleShown(id)"
-              class="home-module-slot"
+              class="home-module-slot drag-reorder-item"
               :class="{ 'home-module-slot--dragging': draggingId === id }"
               :data-drag-item="id"
+              tabindex="0"
+              role="group"
+              aria-roledescription="movable module"
+              :aria-label="moduleTitle(id)"
+              @pointerdown="startDrag(id, $event)"
+              @keydown="onItemKeydown(id, $event)"
             >
               <HomeSectionFrame
                 :id="id"
                 :title="moduleTitle(id)"
               >
                 <template #actions>
-                  <CdxButton
-                    v-if="id === 'places'"
-                    action="progressive"
-                    weight="quiet"
-                    @click="viewAllPlaces"
-                  >
-                    View all
-                  </CdxButton>
                   <HomeModuleMenu
                     v-if="id === 'suggested-edits'"
                     :menu="SUGGESTED_EDITS_MENU"
@@ -196,12 +188,6 @@ const viewAllPlaces = () => router.push('/places/explore')
                     v-else-if="id === 'mentor'"
                     :menu="mentorMenu"
                     @select="onMentorMenuSelect"
-                  />
-                  <DragHandle
-                    :id="id"
-                    :label="`Move ${moduleTitle(id)}`"
-                    @pointerdown="startDrag(id, $event)"
-                    @keydown="onHandleKeydown(id, $event)"
                   />
                 </template>
 
@@ -257,6 +243,11 @@ const viewAllPlaces = () => router.push('/places/explore')
   transition: box-shadow var(--transition-duration-base);
 }
 
+.home-module-slot:focus-visible {
+  outline: var(--border-width-thick) var(--border-style-base) var(--border-color-progressive);
+  outline-offset: var(--spacing-50);
+}
+
 /* The module being moved: lifted, so it reads as picked up. */
 .home-module-slot--dragging {
   outline: var(--border-width-thick) var(--border-style-base) var(--border-color-progressive);
@@ -267,6 +258,12 @@ const viewAllPlaces = () => router.push('/places/explore')
 
 .home-module-slot :deep(.home-section-frame__actions) {
   gap: var(--spacing-25);
+}
+
+/* Grab, not the default arrow, over a module's text; links and buttons keep their own. */
+.home-module-slot :deep(.home-section-frame__heading),
+.home-module-slot :deep(p) {
+  cursor: inherit;
 }
 
 /* Small column: modules go without images to take less room. */

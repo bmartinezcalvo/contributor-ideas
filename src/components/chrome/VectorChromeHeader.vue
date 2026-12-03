@@ -17,6 +17,7 @@ import {
 import AppearanceSettingsPanel from '@/components/settings/AppearanceSettingsPanel.vue'
 import SettingsPopover from '@/components/settings/SettingsPopover.vue'
 import UserSettingsPanel from '@/components/settings/UserSettingsPanel.vue'
+import VectorUserMenu from './VectorUserMenu.vue'
 import { useChromeSearchHandlers } from '@/composables/useChromeSearch'
 import { useConfig } from '@/composables/useConfig'
 import { useWordmarkMainPageLink } from '@/composables/useWordmarkMainPageLink'
@@ -147,8 +148,25 @@ function goToSavedPages(): void {
     <nav class="vector-chrome-header__nav" aria-label="Site">
       <div class="vector-chrome-header__start">
         <slot name="menu">
+          <!-- The main menu button opens the prototype's Mock settings. -->
+          <SettingsPopover v-if="props.prototypingSettings">
+            <template #default="{ toggle, open }">
+              <CdxButton
+                weight="quiet"
+                aria-label="Mock settings"
+                aria-haspopup="dialog"
+                :aria-expanded="open"
+                @click="toggle"
+              >
+                <CdxIcon :icon="cdxIconMenu" />
+              </CdxButton>
+            </template>
+            <template #panel="{ open: settingsOpen }">
+              <UserSettingsPanel :settings-open="settingsOpen" />
+            </template>
+          </SettingsPopover>
           <!-- Mock only — not interactive (FakeMediaWiki uses bare chrome / icon affordances). -->
-          <span class="vector-chrome-header__menu-icon" aria-hidden="true">
+          <span v-else class="vector-chrome-header__menu-icon" aria-hidden="true">
             <CdxIcon :icon="cdxIconMenu" />
           </span>
         </slot>
@@ -310,27 +328,7 @@ function goToSavedPages(): void {
           </CdxButton>
           <div v-if="navHas('user')" class="vector-chrome-header__user-menu">
             <slot name="user-menu">
-              <SettingsPopover v-if="props.prototypingSettings">
-                <template #default="{ toggle, open }">
-                  <CdxButton
-                    weight="quiet"
-                    aria-label="Mock settings"
-                    aria-haspopup="dialog"
-                    :aria-expanded="open"
-                    @click="toggle"
-                  >
-                    <CdxIcon :icon="cdxIconUserAvatar" />
-                    <CdxIcon
-                      class="vector-chrome-header__user-menu-caret"
-                      :icon="cdxIconDownTriangle"
-                      size="small"
-                    />
-                  </CdxButton>
-                </template>
-                <template #panel="{ open: settingsOpen }">
-                  <UserSettingsPanel :settings-open="settingsOpen" />
-                </template>
-              </SettingsPopover>
+              <VectorUserMenu v-if="props.prototypingSettings" />
               <CdxButton v-else weight="quiet" aria-label="User menu" aria-haspopup="menu">
                 <CdxIcon :icon="cdxIconUserAvatar" />
                 <CdxIcon

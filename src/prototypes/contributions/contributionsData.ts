@@ -3,7 +3,7 @@
  * loader (enwiki `list=usercontribs`) for any username.
  */
 
-export type EditStatus = 'live' | 'edited-since' | 'reverted' | 'second-opinion'
+export type EditStatus = 'live' | 'edited-since' | 'reverted' | 'second-opinion' | 'reviewed'
 
 export interface Contribution {
   id: number
@@ -23,6 +23,12 @@ export interface Contribution {
   viewsSince?: number
   /** Second opinion: who was asked. */
   askedTo?: string
+  /** Second opinion: the request in the second-opinion store. */
+  requestId?: string
+  /** Reviewed: who reviewed it, their verdict and how many comments they left. */
+  reviewedBy?: string
+  verdict?: 'good' | 'changes'
+  commentCount?: number
   diff?: { before: string; after: string }
 }
 
@@ -36,21 +42,6 @@ const day = (n: number, h = 12, m = 0) => {
 export const FIXTURE_USER = 'Lucía Reads'
 
 export const FIXTURE_CONTRIBUTIONS: Contribution[] = [
-  {
-    id: 11,
-    title: 'Retiro Park',
-    section: 'Crystal Palace',
-    summary: 'Added opening hours and the 2024 restoration',
-    timestamp: day(0, 10, 12),
-    sizeDiff: 312,
-    status: 'second-opinion',
-    askedTo: 'your mentor, Samwalton9',
-    diff: {
-      before: 'The Crystal Palace was built in 1887.',
-      after:
-        'The Crystal Palace was built in 1887 and reopened in 2024 after a two-year restoration.',
-    },
-  },
   {
     id: 10,
     title: 'Lavapiés',

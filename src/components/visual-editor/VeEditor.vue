@@ -11,7 +11,7 @@
  * - Publish runs the pre-save "Before publishing" step with checks only.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { CdxButton, CdxDialog, CdxIcon, CdxToast } from '@wikimedia/codex'
+import { CdxButton, CdxDialog, CdxIcon, CdxTextArea, CdxTextInput, CdxToast } from '@wikimedia/codex'
 import {
   cdxIconAlert,
   cdxIconArrowDown,
@@ -20,12 +20,24 @@ import {
   cdxIconExpand,
   cdxIconLightbulb,
   cdxIconLightbulbDashed,
+  cdxIconSpeechBubbleAdd,
   cdxIconSuccess,
+  cdxIconTrash,
 } from '@wikimedia/codex-icons'
 
 import FindingBody from './FindingBody.vue'
 import CitoidDialog, { type CitationInsert, type ExistingReference } from './CitoidDialog.vue'
 import PublishDialog, { type DiffBlock } from './PublishDialog.vue'
+import {
+  goToReviewChange,
+  openSaveDialog,
+  reviewChanges,
+  reviewSession,
+  secondOpinionFirst,
+  secondOpinionHandler,
+  type EditorComment,
+  type SecondOpinionBlock,
+} from './secondOpinion'
 import VeDialogs, { type VeDialogKind } from './VeDialogs.vue'
 import { useConfig } from '@/composables/useConfig'
 import { editorHasAtLeast25Edits, editorIsExperienced, editorShowsPublishPath } from '@/config'
@@ -133,6 +145,8 @@ const modeEnabled = computed(() => suggestionSettings.enabled)
 
 function initialSuggestionsOn(): boolean {
   if (!suggestionSettings.enabled) return false
+  // A second opinion's comments take the sidebar.
+  if (reviewSession.value) return false
   if (isMobile.value) return true
   return suggestionSettings.firstTime ? false : suggestionSettings.rememberedToggle
 }
@@ -317,6 +331,7 @@ async function runDetection() {
   const findings = await detectSuggestions(root, props.page, {
     experiencedEditor: editorIsExperienced(edits),
     atLeast25Edits: editorHasAtLeast25Edits(edits),
+    placeTasks: !!props.focusTypes?.some((t) => t === 'addImage' || t === 'addInformation'),
   })
   for (const f of findings) status.set(f.id, 'pending')
   suggestions.value = findings
@@ -373,7 +388,7 @@ watch(suggestionsOn, (on) => {
     suggestionSettings.rememberedToggle = on
     suggestionSettings.firstTime = false
   }
-  emit('sidebar', on && !isMobile.value)
+  emit('sidebar', (on || commenting.value) && !isMobile.value)
   if (!on) {
     sheetOpen.value = false
     focusedId.value = null
@@ -442,7 +457,9 @@ function measure() {
   }
   boxes.value = next
   blockBars.value = bars
+  measureComments(origin)
   nextTick(layoutCards)
+  nextTick(layoutComments)
 }
 
 let layoutTimer: ReturnType<typeof setTimeout> | undefined
@@ -521,6 +538,310 @@ function layoutCards() {
   } else reviewBox.value = null
   sidebarHeight.value = Math.max(0, ...items.map((f) => (tops.get(f.id) ?? 0) + height(f)))
 }
+
+
+// ── Second opinion: comments in the article (desktop) ───────────────────────
+// Like comments in a shared document: the reviewer selects words and comments
+// on them; the author reads them beside the article and replies. The words are
+// highlighted in pink; cards reuse the suggestion card.
+
+const commenting = computed(() => !!reviewSession.value && !isMobile.value)
+/** The reviewer comments until the review is sent (then there's nothing to send). */
+const canComment = computed(() => reviewSession.value?.role === 'reviewer' && !!reviewSession.value.onPublish)
+const canReply = computed(() => reviewSession.value?.role === 'author')
+/** The author's changes, applied when the editor opens, shown as added text. */
+let changeRanges: Range[] = []
+/** One per change: its highlight boxes, where it starts and ends, and its size. */
+const changeGroups = shallowRef<{ boxes: Box[]; top: number; bottom: number; words: number }[]>([])
+const changeEls = new Map<number, HTMLElement>()
+const changeTops = reactive(new Map<number, number>())
+const activeChange = ref(-1)
+const commentRanges = new Map<string, Range>()
+const commentBoxes = shallowRef(new Map<string, Box[]>())
+const commentBars = shallowRef(new Map<string, Box>())
+const focusedCommentId = ref<string | null>(null)
+const hoverCommentId = ref<string | null>(null)
+const commentEls = new Map<string, HTMLElement>()
+const commentTops = reactive(new Map<string, number>())
+const commentsHeight = ref(0)
+/** Words selected in the article, ready for "Add a comment". */
+const selectionForComment = ref<{ quote: string; top: number } | null>(null)
+const draft = ref<{ quote: string; top: number; text: string } | null>(null)
+const replyText = ref('')
+/** While writing a comment, its words stay highlighted (the selection is gone). */
+let draftRange: Range | null = null
+const draftBoxes = shallowRef<Box[]>([])
+
+const initialOf = (name: string) => (name.trim()[0] ?? '?').toUpperCase()
+const squash = (t: string) => t.replace(/\s+/g, ' ').trim()
+
+function setCommentEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) commentEls.set(id, el)
+  else commentEls.delete(id)
+}
+
+/** Applies the author's changes to the article; returns the added text. */
+function applyAuthorBlocks(surface: HTMLElement, blocks: SecondOpinionBlock[]): Range[] {
+  const candidates = Array.from(surface.querySelectorAll(DIFF_BLOCKS)).filter(
+    (el) => !el.closest('[contenteditable="false"]:not(.ve-editor__surface)'),
+  )
+  const lead = candidates.find((el) => el.tagName === 'P' && blockText(el).length > 40)
+  const rangeOf = (node: Node) => {
+    const r = document.createRange()
+    r.selectNodeContents(node)
+    return r
+  }
+  const append = (el: Element, text: string) => {
+    const t = document.createTextNode(text)
+    el.appendChild(t)
+    return rangeOf(t)
+  }
+  const out: Range[] = []
+  for (const b of blocks) {
+    const el = b.before ? candidates.find((e) => blockText(e) === b.before) : undefined
+    const added = b.before && b.after.startsWith(b.before) ? b.after.slice(b.before.length) : null
+    if (el && added !== null) out.push(append(el, added))
+    else if (el) {
+      el.textContent = b.after
+      out.push(rangeOf(el))
+    }
+    // Not in today's article (an example): added to the lead, so it still reads in place.
+    else if (lead && added !== null) out.push(append(lead, ` ${added.trim()}`))
+    else if (lead) {
+      const p = document.createElement('p')
+      p.textContent = b.after
+      lead.after(p)
+      out.push(rangeOf(p))
+    }
+  }
+  return out
+}
+
+/** Finds the commented words in the article (whitespace-insensitive). */
+function findQuote(root: HTMLElement, quote: string): Range | null {
+  const q = squash(quote)
+  if (!q) return null
+  const nodes: Text[] = []
+  const starts: number[] = []
+  let raw = ''
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement?.closest('[data-ve-ui], style')) continue
+    starts.push(raw.length)
+    nodes.push(n as Text)
+    raw += n.nodeValue ?? ''
+  }
+  let norm = ''
+  const map: number[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const space = /\s/.test(raw[i])
+    if (space && (norm.endsWith(' ') || !norm)) continue
+    map.push(i)
+    norm += space ? ' ' : raw[i]
+  }
+  const at = norm.indexOf(q)
+  if (at < 0) return null
+  const point = (rawIndex: number, end: boolean) => {
+    let k = nodes.length - 1
+    while (k > 0 && starts[k] > rawIndex - (end ? 1 : 0)) k--
+    return { node: nodes[k], offset: rawIndex - starts[k] }
+  }
+  const a = point(map[at], false)
+  const b = point(map[at + q.length - 1] + 1, true)
+  const r = document.createRange()
+  r.setStart(a.node, a.offset)
+  r.setEnd(b.node, b.offset)
+  return r
+}
+
+function measureComments(origin: DOMRect) {
+  const session = reviewSession.value
+  const surface = surfaceRef.value
+  if (!commenting.value || !session || !surface) return
+  const rects = (r: Range): Box[] =>
+    Array.from(r.getClientRects())
+      .filter((b) => b.width >= 1 && b.height >= 1)
+      .map((b) => ({ top: b.top - origin.top, left: b.left - origin.left, width: b.width, height: b.height }))
+  changeGroups.value = changeRanges.map((r) => {
+    const list = r.startContainer.isConnected && !r.collapsed ? rects(r) : []
+    return {
+      boxes: list,
+      top: list.length ? Math.min(...list.map((b) => b.top)) : 0,
+      bottom: list.length ? Math.max(...list.map((b) => b.top + b.height)) : 0,
+      words: r.toString().trim().split(/\s+/).filter(Boolean).length,
+    }
+  })
+  const found = new Map<string, Box[]>()
+  const bars = new Map<string, Box>()
+  for (const c of session.comments) {
+    let r = commentRanges.get(c.id)
+    if (!r || !r.startContainer.isConnected || squash(r.toString()) !== squash(c.quote)) {
+      r = findQuote(surface, c.quote) ?? undefined
+      if (r) commentRanges.set(c.id, r)
+      else commentRanges.delete(c.id)
+    }
+    const list = r ? rects(r) : []
+    found.set(c.id, list)
+    if (list.length) {
+      const top = Math.min(...list.map((b) => b.top))
+      const bottom = Math.max(...list.map((b) => b.top + b.height))
+      bars.set(c.id, { top, left: 0, width: 2, height: bottom - top })
+    }
+  }
+  commentBoxes.value = found
+  commentBars.value = bars
+  draftBoxes.value = draft.value && draftRange ? rects(draftRange) : []
+}
+
+function commentTop(id: string): number {
+  const list = commentBoxes.value.get(id)
+  return list?.length ? Math.min(...list.map((b) => b.top)) : 0
+}
+
+/** Cards beside their words, stacked without overlap. */
+function layoutComments() {
+  const session = reviewSession.value
+  if (!commenting.value || !session) return
+  // The author's change markers and the comments share the column, in article order.
+  const items = [
+    ...changeGroups.value
+      .map((g, i) => ({ desired: g.top, height: () => changeEls.get(i)?.offsetHeight ?? 40, set: (t: number) => changeTops.set(i, t), show: g.boxes.length > 0 }))
+      .filter((x) => x.show),
+    ...session.comments.map((c) => ({
+      desired: commentTop(c.id),
+      height: () => commentEls.get(c.id)?.offsetHeight ?? 48,
+      set: (t: number) => commentTops.set(c.id, t),
+      show: true,
+    })),
+  ].sort((a, b) => a.desired - b.desired)
+  let cursor = 0
+  commentTops.clear()
+  changeTops.clear()
+  for (const it of items) {
+    const top = Math.max(it.desired, cursor)
+    it.set(top)
+    cursor = top + it.height() + 8
+  }
+  commentsHeight.value = Math.max(cursor, draft.value ? draft.value.top + 220 : 0)
+}
+
+function setChangeEl(i: number, el: unknown) {
+  if (el instanceof HTMLElement) changeEls.set(i, el)
+  else changeEls.delete(i)
+}
+
+/** Scrolls to one of the author's changes and marks it. */
+function goToChange(i: number) {
+  const r = changeRanges[i]
+  if (!r || !r.startContainer.isConnected) return
+  activeChange.value = i
+  reviewChanges.value = { count: changeRanges.length, current: i }
+  const rect = r.getBoundingClientRect()
+  window.scrollTo({ top: Math.max(0, rect.top + window.scrollY - window.innerHeight / 3), behavior: 'smooth' })
+}
+onMounted(() => (goToReviewChange.value = goToChange))
+onBeforeUnmount(() => {
+  goToReviewChange.value = null
+  reviewChanges.value = { count: 0, current: -1 }
+})
+
+function commentAtPoint(x: number, y: number): EditorComment | undefined {
+  const session = reviewSession.value
+  if (!commenting.value || !session || !wrapRef.value) return undefined
+  const origin = wrapRef.value.getBoundingClientRect()
+  const px = x - origin.left
+  const py = y - origin.top
+  return session.comments.find((c) =>
+    (commentBoxes.value.get(c.id) ?? []).some(
+      (b) => px >= b.left && px <= b.left + b.width && py >= b.top && py <= b.top + b.height,
+    ),
+  )
+}
+
+function toggleComment(c: EditorComment) {
+  focusedCommentId.value = focusedCommentId.value === c.id ? null : c.id
+  replyText.value = ''
+}
+
+/** Reviewer: selecting words offers "Add a comment" beside them. */
+function updateCommentSelection() {
+  if (!commenting.value || !canComment.value || draft.value) return
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !surfaceRef.value?.contains(sel.anchorNode)) {
+    selectionForComment.value = null
+    return
+  }
+  const quote = squash(sel.toString())
+  if (quote.length < 2) {
+    selectionForComment.value = null
+    return
+  }
+  const rect = sel.getRangeAt(0).getBoundingClientRect()
+  const origin = wrapRef.value!.getBoundingClientRect()
+  selectionForComment.value = { quote, top: rect.top - origin.top }
+}
+
+function startDraft() {
+  const s = selectionForComment.value
+  if (!s) return
+  const sel = window.getSelection()
+  draftRange = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+  draft.value = { ...s, text: '' }
+  focusedCommentId.value = null
+  scheduleLayout()
+  nextTick(() => sidebarRef.value?.querySelector<HTMLTextAreaElement>('.ve-comment--draft textarea')?.focus())
+}
+
+function cancelDraft() {
+  draft.value = null
+  draftRange = null
+  draftBoxes.value = []
+  selectionForComment.value = null
+  window.getSelection()?.removeAllRanges()
+  nextTick(layoutComments)
+}
+
+function saveDraft() {
+  const session = reviewSession.value
+  const d = draft.value
+  if (!session || !d || !d.text.trim()) return
+  const c: EditorComment = {
+    id: `c-${Date.now().toString(36)}`,
+    author: session.you,
+    text: d.text.trim(),
+    quote: d.quote,
+    replies: [],
+  }
+  session.comments.push(c)
+  cancelDraft()
+  focusedCommentId.value = c.id
+  scheduleLayout()
+}
+
+function deleteComment(id: string) {
+  const session = reviewSession.value
+  if (!session) return
+  const i = session.comments.findIndex((c) => c.id === id)
+  if (i >= 0) session.comments.splice(i, 1)
+  commentRanges.delete(id)
+  if (focusedCommentId.value === id) focusedCommentId.value = null
+  scheduleLayout()
+}
+
+function sendReply(c: EditorComment) {
+  const session = reviewSession.value
+  const text = replyText.value.trim()
+  if (!session || !text) return
+  c.replies.push({ id: `r-${Date.now().toString(36)}`, author: session.you, text })
+  replyText.value = ''
+  nextTick(layoutComments)
+}
+
+watch(() => reviewSession.value?.comments.length, () => scheduleLayout())
+const focusedComment = computed(() =>
+  reviewSession.value?.comments.find((c) => c.id === focusedCommentId.value),
+)
+watch([focusedCommentId, () => focusedComment.value?.replies.length], () => nextTick(layoutComments))
 
 // ── "View suggestions" (desktop pill / mobile banner) ────────────────────────
 
@@ -674,6 +995,15 @@ function area(f: Finding): number {
 
 function onSurfaceClick(e: MouseEvent) {
   if (review.value) return
+  if (commenting.value) {
+    const c = commentAtPoint(e.clientX, e.clientY)
+    if (c) focusedCommentId.value = c.id
+    // Reading someone's edit: links don't navigate away.
+    if (canComment.value) {
+      if ((e.target as Element).closest('a')) e.preventDefault()
+      return
+    }
+  }
   const hit = findingAtPoint(e.clientX, e.clientY, e.target)
   if ((e.target as Element).closest('a')) e.preventDefault()
   if (hit) {
@@ -687,6 +1017,7 @@ function onSurfaceMove(e: MouseEvent) {
   if (isMobile.value) return
   cancelAnimationFrame(hoverFrame)
   hoverFrame = requestAnimationFrame(() => {
+    hoverCommentId.value = commentAtPoint(e.clientX, e.clientY)?.id ?? null
     hoverId.value = findingAtPoint(e.clientX, e.clientY, e.target)?.id ?? null
   })
 }
@@ -739,6 +1070,7 @@ function runAddReferenceMidEdit() {
 }
 
 function onSelectionChange() {
+  updateCommentSelection()
   const sel = window.getSelection()
   if (!sel?.anchorNode || !surfaceRef.value?.contains(sel.anchorNode)) return
   const block = blockOf(sel.anchorNode)
@@ -924,6 +1256,27 @@ async function act(f: Finding, action: ChoiceAction, reason?: string) {
             label: `${m.template.replace(/^Template:/, '')}: ${m.name}`,
           })),
         }
+        return
+      }
+      if (f.type === 'addImage') {
+        // Upload to Commons in a new tab; the suggestion stays until the image is in.
+        window.open(
+          `https://commons.wikimedia.org/wiki/Special:UploadWizard?description=${encodeURIComponent(props.page.title)}`,
+          '_blank',
+          'noopener',
+        )
+        return
+      }
+      if (f.type === 'addInformation') {
+        // Put the cursor at the end of the last paragraph, ready to write.
+        const range = document.createRange()
+        range.selectNodeContents(f.data!.block)
+        range.collapse(false)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+        surfaceRef.value?.focus()
+        if (isMobile.value) closeSheet()
         return
       }
       if (f.type === 'tone' || f.type === 'leadLength') {
@@ -1277,12 +1630,28 @@ function computeDiff(): DiffBlock[] {
   return out
 }
 
-/** "Publish changes": after the pre-save checks, the save dialog. */
+/** "Publish changes": after the pre-save checks, the save dialog (or, when a prototype asks, a second opinion first). */
 function finishPublish() {
   review.value = null
   saveDiff.value = computeDiff()
+  const askFirst = secondOpinionFirst.value ? secondOpinionHandler.value : null
+  if (askFirst && saveDiff.value.length) {
+    askFirst(saveDiff.value, '')
+    return
+  }
   saveOpen.value = true
 }
+
+// The second opinion dialog's Back returns here, to the save dialog.
+onMounted(() => {
+  openSaveDialog.value = () => {
+    saveDiff.value = computeDiff()
+    saveOpen.value = true
+  }
+})
+onBeforeUnmount(() => {
+  openSaveDialog.value = null
+})
 
 function onSaved(_summary: string, options: { watchPage: boolean }) {
   saveOpen.value = false
@@ -1292,6 +1661,7 @@ function onSaved(_summary: string, options: { watchPage: boolean }) {
       prependCurrentUserPageInList('watchlist', props.page.title)
     }
   }
+  reviewSession.value?.onPublished?.()
   emit('published', cleanHtml())
 }
 
@@ -1380,6 +1750,13 @@ onMounted(async () => {
   surface.querySelectorAll(DIFF_BLOCKS).forEach((el) => {
     if (!el.closest('[contenteditable="false"]')) originalTexts.set(el, blockText(el))
   })
+  // A second opinion: the author's changes, on today's article.
+  const session = reviewSession.value
+  if (session?.blocks.length) {
+    changeRanges = applyAuthorBlocks(surface, session.blocks)
+    reviewChanges.value = { count: changeRanges.length, current: -1 }
+    if (session.role === 'author') hasChanges.value = true
+  }
   try {
     document.execCommand('defaultParagraphSeparator', false, 'p')
   } catch {
@@ -1393,10 +1770,12 @@ onMounted(async () => {
   const detection = runDetection()
   await minimumLoad
   loadingEditor.value = false
-  emit('sidebar', suggestionsOn.value && !isMobile.value)
+  emit('sidebar', (suggestionsOn.value || commenting.value) && !isMobile.value)
   if (!isMobile.value && props.section) nextTick(() => scrollToSection(props.section!))
   if (sectionOnly.value) nextTick(scrollPastTopButton)
   scheduleLayout()
+  // Reviewing someone's edit: open on what they changed, not the top of the article.
+  if (commenting.value && changeRanges.length) setTimeout(() => goToChange(0), 150)
   await detection
   updateViewport()
   viewFocusTypes()
@@ -1457,18 +1836,19 @@ const titleFor = (f: Finding) =>
   >
     <VeToolbar
       v-model:suggestions-on="suggestionsOn"
-      :show-suggestions-toggle="modeEnabled"
+      :show-suggestions-toggle="modeEnabled && !reviewSession"
       :skin="skin"
       :count="badgeCount"
       :can-undo="hasChanges"
       :can-redo="canRedo"
-      :can-publish="hasChanges && !publishing"
+      :can-publish="reviewSession?.onPublish ? !loadingEditor : hasChanges && !publishing"
+      :publish-label="reviewSession?.publishLabel"
       :review="!!review"
       :loading="loadingEditor"
       @undo="undo"
       @redo="redo"
       @close="requestExit"
-      @publish="publish"
+      @publish="reviewSession?.onPublish ? reviewSession.onPublish() : publish()"
       @back="leaveReview"
       @text-style="textStyle"
     />
@@ -1493,6 +1873,43 @@ const titleFor = (f: Finding) =>
       <div ref="wrapRef" class="ve-editor__surface-wrap">
         <!-- Highlights (VE draws selections as overlays; the markup stays untouched) -->
         <div class="ve-editor__highlights" aria-hidden="true">
+          <!-- Second opinion: the author's added text, and commented words in pink -->
+          <template v-if="commenting">
+            <template v-for="(g, gi) in changeGroups" :key="`added-${gi}`">
+              <div
+                v-for="(b, i) in g.boxes"
+                :key="i"
+                class="ve-hl ve-hl--added"
+                :class="{ 've-hl--added-active': activeChange === gi }"
+                :style="{ top: `${b.top}px`, left: `${b.left}px`, width: `${b.width}px`, height: `${b.height}px` }"
+              />
+              <div
+                v-if="g.boxes.length"
+                class="ve-hl-bar ve-hl-bar--added"
+                :style="{ top: `${g.top}px`, height: `${g.bottom - g.top}px` }"
+              />
+            </template>
+            <div
+              v-for="(b, i) in draftBoxes"
+              :key="`draft-${i}`"
+              class="ve-hl ve-hl--comment ve-hl--comment-active"
+              :style="{ top: `${b.top}px`, left: `${b.left}px`, width: `${b.width}px`, height: `${b.height}px` }"
+            />
+            <template v-for="c in reviewSession!.comments" :key="c.id">
+              <div
+                v-for="(b, i) in commentBoxes.get(c.id) ?? []"
+                :key="i"
+                class="ve-hl ve-hl--comment"
+                :class="{ 've-hl--comment-active': focusedCommentId === c.id || hoverCommentId === c.id }"
+                :style="{ top: `${b.top}px`, left: `${b.left}px`, width: `${b.width}px`, height: `${b.height}px` }"
+              />
+              <div
+                v-if="commentBars.get(c.id)"
+                class="ve-hl-bar ve-hl-bar--comment"
+                :style="{ top: `${commentBars.get(c.id)!.top}px`, height: `${commentBars.get(c.id)!.height}px` }"
+              />
+            </template>
+          </template>
           <template v-for="f in displayed" :key="f.id">
             <div
               v-for="(b, i) in boxes.get(f.id) ?? []"
@@ -1515,7 +1932,7 @@ const titleFor = (f: Finding) =>
           ref="surfaceRef"
           class="mw-parser-output ve-editor__surface"
           :class="{ 've-editor__surface--review': !!review }"
-          contenteditable="true"
+          :contenteditable="reviewSession?.role === 'reviewer' && commenting ? 'false' : 'true'"
           spellcheck="true"
           role="textbox"
           aria-multiline="true"
@@ -1571,10 +1988,10 @@ const titleFor = (f: Finding) =>
 
       <!-- Desktop sidebar -->
       <aside
-        v-if="!isMobile && !loadingEditor && (suggestionsOn || pendingChecks.length || review)"
+        v-if="!isMobile && !loadingEditor && (suggestionsOn || pendingChecks.length || review || commenting)"
         ref="sidebarRef"
         class="ve-sidebar"
-        :style="{ minHeight: `${sidebarHeight}px` }"
+        :style="{ minHeight: `${Math.max(sidebarHeight, commentsHeight)}px` }"
         :aria-label="review ? STR.reviewChanges : 'Suggestions'"
       >
         <!-- Before publishing: "Review changes" heading above the card, "N of M" below it -->
@@ -1654,6 +2071,105 @@ const titleFor = (f: Finding) =>
               </div>
             </template>
           </div>
+        </template>
+
+        <!-- Second opinion: comments beside their words -->
+        <template v-if="commenting && !review">
+          <!-- What the author changed: a marker beside each change -->
+          <template v-for="(g, gi) in changeGroups" :key="`change-${gi}`">
+            <button
+              v-if="g.boxes.length"
+              :ref="(el) => setChangeEl(gi, el)"
+              type="button"
+              class="ve-change"
+              :class="{ 've-change--active': activeChange === gi }"
+              :style="{ top: `${changeTops.get(gi) ?? g.top}px` }"
+              @click="goToChange(gi)"
+            >
+              <span class="ve-comment__avatar ve-comment__avatar--small" aria-hidden="true">{{ initialOf(reviewSession!.changesBy) }}</span>
+              <span class="ve-change__text">
+                <strong>{{ reviewSession!.changesBy === 'You' ? 'Your edit' : `${reviewSession!.changesBy}'s edit` }}</strong>
+                · {{ g.words }} {{ g.words === 1 ? 'word' : 'words' }} added
+              </span>
+            </button>
+          </template>
+          <div
+            v-for="c in reviewSession!.comments"
+            :key="c.id"
+            :ref="(el) => setCommentEl(c.id, el)"
+            class="ve-card ve-card--comment"
+            :class="{ 've-card--expanded': focusedCommentId === c.id, 've-card--hover': hoverCommentId === c.id }"
+            :style="{ top: `${commentTops.get(c.id) ?? 0}px` }"
+            @mouseenter="hoverCommentId = c.id"
+            @mouseleave="hoverCommentId = null"
+          >
+            <div
+              class="ve-card__header ve-comment__header"
+              role="button"
+              tabindex="0"
+              :aria-expanded="focusedCommentId === c.id"
+              @click="toggleComment(c)"
+              @keydown.enter="toggleComment(c)"
+            >
+              <span class="ve-comment__avatar" aria-hidden="true">{{ initialOf(c.author) }}</span>
+              <span class="ve-card__title ve-comment__author">{{ c.author }}</span>
+              <CdxButton
+                v-if="canComment && c.author === reviewSession!.you"
+                weight="quiet"
+                size="small"
+                aria-label="Delete comment"
+                @click.stop="deleteComment(c.id)"
+              >
+                <CdxIcon :icon="cdxIconTrash" />
+              </CdxButton>
+            </div>
+            <div v-if="focusedCommentId === c.id" class="ve-card__content ve-comment__content">
+              <p class="ve-comment__text">{{ c.text }}</p>
+              <div v-for="r in c.replies" :key="r.id" class="ve-comment__reply">
+                <span class="ve-comment__avatar ve-comment__avatar--small" aria-hidden="true">{{ initialOf(r.author) }}</span>
+                <div>
+                  <strong class="ve-comment__reply-author">{{ r.author }}</strong>
+                  <p class="ve-comment__text">{{ r.text }}</p>
+                </div>
+              </div>
+              <CdxTextInput
+                v-if="canReply"
+                v-model="replyText"
+                placeholder="Reply"
+                aria-label="Reply"
+                @keydown.enter="sendReply(c)"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="draft"
+            class="ve-card ve-card--comment ve-card--expanded ve-comment--draft"
+            :style="{ top: `${draft.top}px` }"
+          >
+            <div class="ve-card__header ve-card__header--static ve-comment__header">
+              <span class="ve-comment__avatar" aria-hidden="true">{{ initialOf(reviewSession!.you) }}</span>
+              <span class="ve-card__title ve-comment__author">{{ reviewSession!.you }}</span>
+            </div>
+            <div class="ve-card__content ve-comment__content">
+              <CdxTextArea v-model="draft.text" autosize placeholder="Add a comment" aria-label="Comment" />
+              <div class="ve-card__actions ve-comment__actions">
+                <CdxButton weight="quiet" @click="cancelDraft">Cancel</CdxButton>
+                <CdxButton action="progressive" weight="primary" :disabled="!draft.text.trim()" @click="saveDraft">
+                  Comment
+                </CdxButton>
+              </div>
+            </div>
+          </div>
+          <CdxButton
+            v-else-if="canComment && selectionForComment"
+            class="ve-comment-add"
+            :style="{ top: `${selectionForComment.top}px` }"
+            @mousedown.prevent
+            @click="startDraft"
+          >
+            <CdxIcon :icon="cdxIconSpeechBubbleAdd" /> Add a comment
+          </CdxButton>
         </template>
 
         <!-- View suggestions -->
@@ -2122,6 +2638,135 @@ const titleFor = (f: Finding) =>
 
 .ve-hl-bar--success {
   background-color: var(--color-success, #14866d);
+}
+
+
+/* ── Second opinion comments (pink: Codex option-pink) ── */
+.ve-hl--added {
+  background-color: var(--background-color-success-subtle, #dff2eb);
+  border-radius: 0;
+  box-shadow: inset 0 -2px 0 var(--border-color-success, #099979);
+}
+
+.ve-hl--added-active {
+  background-color: color-mix(in srgb, var(--border-color-success, #099979) 22%, var(--background-color-success-subtle, #dff2eb));
+}
+
+.ve-hl-bar--added {
+  background-color: var(--border-color-success, #099979);
+}
+
+/* Marker beside each of the author's changes */
+.ve-change {
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color-success, #099979);
+  border-radius: var(--border-radius-base, 2px);
+  background-color: var(--background-color-success-subtle, #dff2eb);
+  color: var(--color-base, #202122);
+  font: inherit;
+  font-size: var(--font-size-small, 14px);
+  line-height: var(--line-height-small, 22px);
+  text-align: left;
+  cursor: pointer;
+  transition: top 250ms ease;
+  z-index: 1;
+}
+
+.ve-change--active {
+  box-shadow: 0 0 0 1px var(--border-color-success, #099979);
+}
+
+.ve-hl--comment {
+  background-color: var(--background-color-option-pink, #f5ebf2);
+}
+
+.ve-hl--comment-active {
+  background-color: color-mix(in srgb, var(--border-color-option-pink, #b5739e) 25%, var(--background-color-option-pink, #f5ebf2));
+}
+
+.ve-hl-bar--comment {
+  background-color: var(--border-color-option-pink, #b5739e);
+}
+
+.ve-card--comment.ve-card--hover,
+.ve-card--comment.ve-card--expanded {
+  border-color: var(--border-color-option-pink, #b5739e);
+}
+
+.ve-card--comment.ve-card--hover .ve-card__header,
+.ve-card--comment.ve-card--expanded .ve-card__header {
+  background-color: var(--background-color-option-pink, #f5ebf2) !important;
+}
+
+.ve-comment__header {
+  align-items: center;
+}
+
+.ve-comment__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--border-radius-circle, 50%);
+  background-color: var(--background-color-inverted, #202122);
+  color: var(--color-inverted, #fff);
+  font-size: var(--font-size-small, 14px);
+  font-weight: var(--font-weight-bold, 700);
+  line-height: 1;
+}
+
+.ve-comment__avatar--small {
+  width: 20px;
+  height: 20px;
+  font-size: var(--font-size-x-small, 12px);
+}
+
+.ve-comment__author {
+  font-weight: var(--font-weight-bold, 700);
+}
+
+.ve-comment__content {
+  gap: 12px;
+}
+
+.ve-comment__text {
+  margin: 0;
+  font-size: var(--font-size-medium, 16px);
+  line-height: 24px;
+  color: var(--color-subtle, #54595d);
+}
+
+.ve-comment__reply {
+  display: flex;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color-muted, #dadde3);
+}
+
+.ve-comment__reply-author {
+  font-size: var(--font-size-small, 14px);
+}
+
+.ve-comment__actions {
+  justify-content: flex-end;
+}
+
+.ve-comment--draft {
+  z-index: 3;
+}
+
+.ve-comment-add {
+  position: absolute;
+  left: 0;
+  z-index: 3;
 }
 
 .ve-editor--glow .ve-card {

@@ -124,6 +124,18 @@ export const CHECK_STRINGS = {
     footer: 'Suggested links are machine-generated. Review before adding.',
     accept: 'Add link',
   },
+  addImage: {
+    title: 'Add an image',
+    description:
+      'This article has no image. If you have been to this place, a photo you took can help readers see what it looks like.',
+    accept: 'Upload a photo',
+  },
+  addInformation: {
+    title: 'Add more information',
+    description:
+      'This article is short. If you have been to this place, add what is missing, with a reliable source.',
+    accept: 'Add information',
+  },
   yearLink: {
     title: 'Fix year link',
     description:

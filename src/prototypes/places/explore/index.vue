@@ -1,57 +1,59 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CdxButton,
-  CdxIcon,
   CdxLookup,
   CdxMessage,
-  CdxSelect,
   CdxTab,
   CdxTabs,
   CdxToggleButtonGroup,
 } from '@wikimedia/codex'
-import {
-  cdxIconBookmark,
-  cdxIconBookmarkOutline,
-  cdxIconCalendar,
-  cdxIconMapPin,
-} from '@wikimedia/codex-icons'
+import { cdxIconCalendar, cdxIconMapPin } from '@wikimedia/codex-icons'
 
 import ChromeWrapper from '@/components/chrome/ChromeWrapper.vue'
-import DragHandle from '@/components/DragHandle.vue'
 import SpecialPageWrapper from '@/components/SpecialPageWrapper.vue'
 import { useDragReorder } from '@/composables/useDragReorder'
 import { globalSkin } from '@/theme'
 import {
   articlesNear,
-  coordinatesOf,
   DEMO_POINT,
+  pageDetails,
   searchPlaces,
+  suggestionNeeds,
   type NearbyArticle,
   type Need,
+  type PageDetails,
   type Point,
 } from '../placesApi'
 import {
-  KIND_LABEL,
   plans,
   removePlace,
+  reorderPlaces,
   reorderPlan,
   savedPlaces,
   savePlace,
   togglePlanItem,
   type PlanItem,
-  type SavedPlace,
 } from '../placesStore'
 import PlaceItem from './PlaceItem.vue'
 
 const isMobile = computed(() => globalSkin.value === 'mobile')
 const route = useRoute()
+const router = useRouter()
 
 type Mode = 'near' | 'trip'
 const mode = ref<Mode>(route.query.mode === 'near' ? 'near' : 'trip')
+/* Keep the mode in the URL, so the Home module's links land on the right one. */
+watch(mode, (m) => {
+  void router.replace({ query: { ...route.query, mode: m === 'near' ? 'near' : undefined } })
+})
+watch(
+  () => route.query.mode,
+  (m) => (mode.value = m === 'near' ? 'near' : 'trip'),
+)
 
-/* ---- Results ---- */
+/* ---- Near me now: results around you ---- */
 const results = ref<NearbyArticle[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -73,7 +75,6 @@ async function loadAround(point: Point, label: string, radius: number) {
   }
 }
 
-/* ---- I'm here now ---- */
 const RADII = [1, 3, 5, 10]
 const radius = ref(5)
 const here = ref<Point | null>(null)
@@ -106,11 +107,58 @@ function useDemoLocation() {
   hereLabel.value = DEMO_POINT.label
   locationDenied.value = false
 }
-watch([here, radius], () => {
+watch([here, radius, mode], () => {
   if (mode.value === 'near' && here.value) loadAround(here.value, hereLabel.value, radius.value)
 })
 
-/* ---- I'm going somewhere ---- */
+/* "Near me now" asks for your location as soon as you open it (the browser
+ * asks for permission the first time). */
+watch(
+  mode,
+  (m) => {
+    if (m === 'near' && !here.value && !locating.value && !locationDenied.value) useMyLocation()
+  },
+  { immediate: true },
+)
+
+/* ---- What each nearby article needs ----
+ * Photo and information come with the results. Citations and fixes come from
+ * the editor's own checks on each article, a few at a time, nearest first.
+ */
+const suggestionNeedsByTitle = ref<Record<string, Need[]>>({})
+const checking = ref(0)
+let checkController: AbortController | null = null
+
+async function checkSuggestions(articles: NearbyArticle[]) {
+  checkController?.abort()
+  checkController = new AbortController()
+  const signal = checkController.signal
+  const queue = articles.filter((a) => !(a.title in suggestionNeedsByTitle.value))
+  checking.value = queue.length
+  const worker = async () => {
+    while (queue.length && !signal.aborted) {
+      const a = queue.shift()!
+      try {
+        const needs = await suggestionNeeds(a.title, signal)
+        suggestionNeedsByTitle.value = { ...suggestionNeedsByTitle.value, [a.title]: needs }
+      } catch {
+        /* this one stays with its photo/information needs */
+      }
+      if (!signal.aborted) checking.value--
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()])
+}
+watch(results, (list) => void checkSuggestions(list))
+
+/** Results with everything they need, and only those that need something. */
+const needful = computed<NearbyArticle[]>(() =>
+  results.value
+    .map((a) => ({ ...a, needs: [...a.needs, ...(suggestionNeedsByTitle.value[a.title] ?? [])] }))
+    .filter((a) => a.needs.length),
+)
+
+/* ---- Planning a visit: search a place and add it to your plan ---- */
 const placeInput = ref('')
 const selectedPlace = ref<string | null>(null)
 const placeItems = ref<{ value: string; label: string; description?: string }[]>([])
@@ -132,70 +180,88 @@ async function onPlaceInput(q: string) {
   }
 }
 
-async function openPlace(title: string) {
-  selectedPlace.value = title
-  placeInput.value = title
-  const point = await coordinatesOf(title)
-  if (!point) {
-    error.value = `We couldn't find where ${title} is.`
-    results.value = []
-    return
+// Picking a place adds it to the plan and clears the search for the next one.
+watch(selectedPlace, (title) => {
+  if (!title) return
+  savePlace({ title, kind: 'trip' })
+  selectedPlace.value = null
+  placeInput.value = ''
+  placeItems.value = []
+})
+
+/* Each planned place's description, image and needs: looked up, never saved. */
+const details = ref<Record<string, PageDetails>>({})
+async function loadDetails() {
+  const missing = savedPlaces.value.map((p) => p.title).filter((t) => !(t in details.value))
+  if (!missing.length) return
+  try {
+    details.value = { ...details.value, ...(await pageDetails(missing)) }
+  } catch {
+    /* rows still show the name */
   }
-  loadAround(point, title, 10)
 }
-watch(selectedPlace, (t) => {
-  if (t && mode.value === 'trip') openPlace(t)
-})
+watch(() => savedPlaces.value.length, loadDetails, { immediate: true })
 
-const saveKind = ref<SavedPlace['kind']>('trip')
-const kindItems = (Object.keys(KIND_LABEL) as SavedPlace['kind'][]).map((k) => ({
-  value: k,
-  label: KIND_LABEL[k],
-}))
-const isSaved = computed(() => savedPlaces.value.some((p) => p.title === selectedPlace.value))
-
-watch(mode, (m) => {
-  results.value = []
-  error.value = null
-  if (m === 'near' && here.value) loadAround(here.value, hereLabel.value, radius.value)
-  if (m === 'trip' && selectedPlace.value) openPlace(selectedPlace.value)
-})
-
-onMounted(() => {
-  if (typeof route.query.place === 'string') {
-    mode.value = 'trip'
-    openPlace(route.query.place)
-  }
-})
+/* Citations and fixes for each planned place, from the editor's checks. */
+const placeSuggestionNeeds = ref<Record<string, Need[]>>({})
+watch(
+  () => savedPlaces.value.map((p) => p.title),
+  (titles) => {
+    for (const t of titles) {
+      if (t in placeSuggestionNeeds.value) continue
+      placeSuggestionNeeds.value = { ...placeSuggestionNeeds.value, [t]: [] }
+      suggestionNeeds(t)
+        .then((needs) => (placeSuggestionNeeds.value = { ...placeSuggestionNeeds.value, [t]: needs }))
+        .catch(() => {})
+    }
+  },
+  { immediate: true },
+)
 
 /* ---- Your plan ----
- * One plan for "Near me now", one per place you're planning a visit to.
- * Added places move up out of the results into the plan, where you can drag
- * them into the order you'll visit them in.
+ * Near me now: the articles you added, moved up out of the results.
+ * Planning a visit: the places you're going to.
+ * Either way, drag them into the order you'll visit them in.
  */
-const planKey = computed(() =>
-  mode.value === 'near' ? 'near' : selectedPlace.value ? `trip:${selectedPlace.value}` : null,
+interface PlanEntry {
+  item: PlanItem
+}
+const planEntries = computed<PlanEntry[]>(() =>
+  mode.value === 'near'
+    ? (plans.value.near ?? []).map((item) => ({ item }))
+    : savedPlaces.value.map((p) => ({
+        item: {
+          title: p.title,
+          ...details.value[p.title],
+          needs: [
+            ...(details.value[p.title]?.needs ?? []),
+            ...(placeSuggestionNeeds.value[p.title] ?? []),
+          ],
+        },
+      })),
 )
-const plan = computed<PlanItem[]>(() => (planKey.value ? (plans.value[planKey.value] ?? []) : []))
-const planTitles = computed(() => new Set(plan.value.map((p) => p.title)))
+const planTitles = computed(() => new Set(planEntries.value.map((e) => e.item.title)))
 
-function togglePlan(a: PlanItem) {
-  if (!planKey.value) return
+function addToNearPlan(a: PlanItem) {
   const { title, description, thumbnail, distance, needs } = a
-  togglePlanItem(planKey.value, { title, description, thumbnail, distance, needs })
+  togglePlanItem('near', { title, description, thumbnail, distance, needs })
+}
+function removeFromPlan(title: string) {
+  if (mode.value === 'near') togglePlanItem('near', { title, needs: [] })
+  else removePlace(title)
 }
 
 /* useDragReorder works on lists of ids; this one list is the plan's titles. */
 const planOrder = computed<Record<string, string[]>>({
-  get: () => ({ plan: plan.value.map((p) => p.title) }),
-  set: (lists) => planKey.value && reorderPlan(planKey.value, lists.plan),
+  get: () => ({ plan: planEntries.value.map((e) => e.item.title) }),
+  set: (lists) => (mode.value === 'near' ? reorderPlan('near', lists.plan) : reorderPlaces(lists.plan)),
 })
-const { draggingId, startDrag, onHandleKeydown } = useDragReorder('places-plan', planOrder)
+const { draggingId, startDrag, onItemKeydown } = useDragReorder('places-plan', planOrder)
 
 /* ---- Filters (over results not already in the plan) ---- */
 type Filter = 'all' | Need
 const filter = ref<Filter>('all')
-const unplanned = computed(() => results.value.filter((r) => !planTitles.value.has(r.title)))
+const unplanned = computed(() => needful.value.filter((r) => !planTitles.value.has(r.title)))
 const count = (f: Filter) =>
   f === 'all' ? unplanned.value.length : unplanned.value.filter((r) => r.needs.includes(f)).length
 const filtered = computed(() =>
@@ -231,127 +297,54 @@ watch(results, () => {
         ]"
       />
 
-      <!-- Where I am now -->
-      <section
-        v-if="mode === 'near'"
-        class="places__panel"
-      >
-        <template v-if="!here">
-          <p>Got a free afternoon? See what's around you that Wikipedia is missing.</p>
-          <CdxButton
-            action="progressive"
-            weight="primary"
-            :disabled="locating"
-            @click="useMyLocation"
-          >
-            {{ locating ? 'Finding you…' : 'Use my location' }}
-          </CdxButton>
-          <CdxMessage
-            v-if="locationDenied"
-            type="warning"
-            class="places__msg"
-          >
-            We couldn't get your location.
-            <a
-              href="#"
-              @click.prevent="useDemoLocation"
-            >Try {{ DEMO_POINT.label }} instead</a>.
-          </CdxMessage>
-          <p class="places__note">
-            <small>Your location is only used to find articles. It isn't saved or shared with
-              anyone.</small>
-          </p>
-        </template>
-        <template v-else>
-          <div class="places__radius">
-            <span>How far can you go?</span>
-            <CdxToggleButtonGroup
-              v-model="radius"
-              :buttons="RADII.map((r) => ({ value: r, label: `${r} km` }))"
-            />
-          </div>
-        </template>
-      </section>
-
-      <!-- A place I'm going to -->
-      <section
-        v-else
-        class="places__panel"
-      >
-        <div class="places__search">
-          <CdxLookup
-            v-model:selected="selectedPlace"
-            v-model:input-value="placeInput"
-            :menu-items="placeItems"
-            placeholder="City, neighbourhood or town"
-            aria-label="Search for a place"
-            :start-icon="cdxIconMapPin"
-            @input="onPlaceInput"
-          >
-            <template #no-results>
-              No places found.
-            </template>
-          </CdxLookup>
+      <!-- Near me now: only how far you can go (your location is asked for on opening) -->
+      <template v-if="mode === 'near'">
+        <div class="places__radius">
+          <span>How far can you go?</span>
+          <CdxToggleButtonGroup
+            v-model="radius"
+            :buttons="RADII.map((r) => ({ value: r, label: `${r} km` }))"
+          />
         </div>
-
-        <div
-          v-if="selectedPlace"
-          class="places__save"
+        <p
+          v-if="locating"
+          class="places__status"
         >
-          <template v-if="!isSaved">
-            <CdxSelect
-              v-model:selected="saveKind"
-              :menu-items="kindItems"
-              aria-label="How this place relates to you"
-            />
-            <CdxButton @click="savePlace({ title: selectedPlace, kind: saveKind })">
-              <CdxIcon :icon="cdxIconBookmarkOutline" /> Save to my places
-            </CdxButton>
-          </template>
-          <small
-            v-else
-            class="places__saved-note"
-          >
-            <CdxIcon
-              :icon="cdxIconBookmark"
-              size="small"
-            /> Saved. You'll see it on your Home.
-          </small>
-        </div>
-
-        <div
-          v-if="savedPlaces.length"
-          class="places__mine"
-        >
-          <small class="places__label">My places</small>
-          <div class="places__chips">
-            <button
-              v-for="p in savedPlaces"
-              :key="p.title"
-              class="places__chip"
-              :class="{ 'places__chip--on': p.title === selectedPlace }"
-              @click="selectedPlace = p.title"
-            >
-              {{ p.title }} <span class="places__chip-kind">· {{ KIND_LABEL[p.kind] }}</span>
-            </button>
-          </div>
-          <a
-            v-if="selectedPlace && isSaved"
-            href="#"
-            class="places__remove"
-            @click.prevent="removePlace(selectedPlace)"
-          >
-            <small>Remove {{ selectedPlace }}</small>
-          </a>
-        </div>
-        <p class="places__note">
-          <small>We only save the name of the place, never dates or your location.</small>
+          Finding your location…
         </p>
-      </section>
+        <CdxMessage
+          v-else-if="locationDenied && !here"
+          type="warning"
+          class="places__msg"
+        >
+          We couldn't get your location.
+          <a
+            href="#"
+            @click.prevent="useDemoLocation"
+          >Try {{ DEMO_POINT.label }} instead</a>.
+        </CdxMessage>
+      </template>
 
-      <!-- Your plan: added places, in the order you'll visit them -->
+      <!-- Planning a visit: only the search, to add places to the plan -->
+      <CdxLookup
+        v-if="mode === 'trip'"
+        v-model:selected="selectedPlace"
+        v-model:input-value="placeInput"
+        class="places__search"
+        :menu-items="placeItems"
+        placeholder="City, neighbourhood or town"
+        aria-label="Add a place to your plan"
+        :start-icon="cdxIconMapPin"
+        @input="onPlaceInput"
+      >
+        <template #no-results>
+          No places found.
+        </template>
+      </CdxLookup>
+
+      <!-- Your plan, in the order you'll visit -->
       <section
-        v-if="plan.length"
+        v-if="planEntries.length"
         class="places__plan"
         aria-labelledby="places-plan-title"
       >
@@ -359,8 +352,8 @@ watch(results, () => {
           id="places-plan-title"
           class="places__plan-title"
         >
-          <strong>Your plan:</strong> {{ plan.length }}
-          {{ plan.length === 1 ? 'place' : 'places' }} to visit
+          <strong>Your plan:</strong> {{ planEntries.length }}
+          {{ planEntries.length === 1 ? 'place' : 'places' }} to visit
         </h2>
         <p class="places__plan-desc">
           Visit these places and include what is missing there.
@@ -371,92 +364,103 @@ watch(results, () => {
           data-drag-list="plan"
         >
           <li
-            v-for="p in plan"
-            :key="p.title"
-            :data-drag-item="p.title"
-            :class="{ 'places__item--dragging': draggingId === p.title }"
+            v-for="entry in planEntries"
+            :key="entry.item.title"
+            class="drag-reorder-item"
+            :class="{ 'places__item--dragging': draggingId === entry.item.title }"
+            :data-drag-item="entry.item.title"
+            tabindex="0"
+            aria-roledescription="movable place"
+            @pointerdown="startDrag(entry.item.title, $event)"
+            @keydown="onItemKeydown(entry.item.title, $event)"
           >
             <PlaceItem
-              :place="p"
+              :place="entry.item"
               in-plan
               planned
-              @toggle="togglePlan(p)"
-            >
-              <template
-                v-if="plan.length > 1"
-                #handle
-              >
-                <DragHandle
-                  :id="p.title"
-                  :label="`Move ${p.title}`"
-                  @pointerdown="startDrag(p.title, $event)"
-                  @keydown="onHandleKeydown(p.title, $event)"
-                />
-              </template>
-            </PlaceItem>
-          </li>
-        </ul>
-      </section>
-
-      <!-- Results -->
-      <CdxMessage
-        v-if="error"
-        type="error"
-        class="places__msg"
-      >
-        {{ error }}
-      </CdxMessage>
-      <p
-        v-if="loading"
-        class="places__status"
-      >
-        Looking for places…
-      </p>
-
-      <template v-else-if="centreLabel && !error">
-        <p class="places__status">
-          {{ results.length }} articles within {{ mode === 'near' ? radius : 10 }} km of
-          {{ centreLabel }} need something.
-        </p>
-        <CdxTabs
-          v-if="results.length"
-          v-model:active="filter"
-          class="places__tabs"
-          :framed="false"
-        >
-          <CdxTab
-            name="all"
-            :label="`All (${count('all')})`"
-          />
-          <CdxTab
-            name="photo"
-            :label="`Needs a photo (${count('photo')})`"
-          />
-          <CdxTab
-            name="info"
-            :label="`Needs more information (${count('info')})`"
-          />
-        </CdxTabs>
-
-        <ul class="places__list">
-          <li
-            v-for="a in filtered.slice(0, shown)"
-            :key="a.title"
-          >
-            <PlaceItem
-              :place="a"
-              :in-plan="false"
-              @toggle="togglePlan(a)"
+              @toggle="removeFromPlan(entry.item.title)"
             />
           </li>
         </ul>
-        <CdxButton
-          v-if="filtered.length > shown"
-          class="places__more"
-          @click="shown += 20"
+      </section>
+      <p
+        v-else-if="mode === 'trip'"
+        class="places__status"
+      >
+        Search for a place you plan to visit and add it to your plan, so you can improve its article
+        while you are there.
+      </p>
+
+      <!-- Near me now: results -->
+      <template v-if="mode === 'near'">
+        <CdxMessage
+          v-if="error"
+          type="error"
+          class="places__msg"
         >
-          Show more
-        </CdxButton>
+          {{ error }}
+        </CdxMessage>
+        <p
+          v-if="loading"
+          class="places__status"
+        >
+          Looking for places…
+        </p>
+
+        <template v-else-if="centreLabel && !error">
+          <p class="places__status">
+            {{ needful.length }} articles within {{ radius }} km need your help
+            <span v-if="checking > 0"> · Checking articles for suggestions…</span>
+          </p>
+          <CdxTabs
+            v-if="needful.length"
+            v-model:active="filter"
+            class="places__tabs"
+            :framed="false"
+          >
+            <CdxTab
+              name="all"
+              :label="`All (${count('all')})`"
+            />
+            <CdxTab
+              name="photo"
+              :label="`Need a photo (${count('photo')})`"
+            />
+            <CdxTab
+              name="info"
+              :label="`Need more information (${count('info')})`"
+            />
+            <CdxTab
+              name="citations"
+              :label="`Need some citations (${count('citations')})`"
+            />
+            <CdxTab
+              name="fixes"
+              :label="`Need some fixes (${count('fixes')})`"
+            />
+          </CdxTabs>
+
+          <ul class="places__list">
+            <li
+              v-for="a in filtered.slice(0, shown)"
+              :key="a.title"
+            >
+              <PlaceItem
+                :place="a"
+                :in-plan="false"
+                :preferred-need="filter === 'all' ? undefined : filter"
+                @toggle="addToNearPlan(a)"
+              />
+            </li>
+          </ul>
+          <CdxButton
+            v-if="filtered.length > shown"
+            class="places__more"
+            @click="shown += 20"
+          >
+            Show more
+          </CdxButton>
+        </template>
       </template>
     </SpecialPageWrapper>
   </ChromeWrapper>
@@ -475,74 +479,18 @@ watch(results, () => {
 .places__mode {
   margin-bottom: var(--spacing-100);
 }
-.places__panel {
-  padding: var(--spacing-100);
-  border: var(--border-width-base) var(--border-style-base) var(--border-color-subtle);
-  border-radius: var(--border-radius-base);
-  margin-bottom: var(--spacing-100);
-}
-.places__panel > p:first-child {
-  margin-top: 0;
-}
-.places__note {
-  margin-bottom: 0;
-  color: var(--color-subtle);
-}
 .places__msg {
   margin: var(--spacing-75) 0;
 }
 .places__radius {
+  margin-bottom: var(--spacing-100);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-75);
 }
-.places__save {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-50);
-  margin-top: var(--spacing-75);
-}
-.places__saved-note {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--spacing-25);
-  color: var(--color-subtle);
-}
-.places__mine {
-  margin-top: var(--spacing-100);
-}
-.places__label {
-  display: block;
-  margin-bottom: var(--spacing-25);
-  color: var(--color-subtle);
-}
-.places__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-50);
-}
-.places__chip {
-  min-height: var(--min-size-interactive-pointer);
-  padding: 0 var(--spacing-75);
-  border: var(--border-width-base) var(--border-style-base) var(--border-color-base);
-  border-radius: var(--border-radius-pill);
-  background: var(--background-color-base);
-  color: var(--color-base);
-  font: inherit;
-  cursor: pointer;
-}
-.places__chip--on {
-  border-color: var(--border-color-progressive);
-  background: var(--background-color-progressive-subtle);
-}
-.places__chip-kind {
-  color: var(--color-subtle);
-}
-.places__remove {
-  display: inline-block;
-  margin-top: var(--spacing-50);
+.places__search {
+  width: 100%;
 }
 .places__status {
   color: var(--color-subtle);
@@ -558,6 +506,10 @@ watch(results, () => {
 }
 .places__list > li {
   margin: 0;
+}
+.places__list > li:focus-visible {
+  outline: var(--border-width-thick) var(--border-style-base) var(--border-color-progressive);
+  outline-offset: calc(-1 * var(--border-width-thick));
 }
 .places__plan {
   margin: var(--spacing-150) 0;

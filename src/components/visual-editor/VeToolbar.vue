@@ -51,6 +51,8 @@ const props = withDefaults(
   review: boolean
     /** Editor still loading: progress bar (Vector) / "Loading editor…" (Minerva). */
     loading?: boolean
+    /** Replaces "Publish changes…" (a second opinion's "Send review…"). */
+    publishLabel?: string
   }>(),
   { showSuggestionsToggle: true },
 )
@@ -293,7 +295,7 @@ onBeforeUnmount(() => {
         :disabled="!canPublish"
         @click="emit('publish')"
       >
-        {{ STR.publishChangesEllipsis }}
+        {{ publishLabel ?? STR.publishChangesEllipsis }}
       </button>
     </div>
   </div>
@@ -415,7 +417,7 @@ onBeforeUnmount(() => {
       class="ve-toolbar__primary ve-toolbar__btn--fixed"
       :class="{ 've-toolbar__primary--disabled': !canPublish }"
       :disabled="!canPublish"
-      :aria-label="STR.publish"
+      :aria-label="publishLabel ?? STR.publish"
       @click="emit('publish')"
     >
       <CdxIcon :icon="cdxIconCheck" />

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CdxAccordion,
   CdxButton,
+  CdxButtonGroup,
   CdxField,
   CdxIcon,
   CdxInfoChip,
@@ -10,12 +12,19 @@ import {
   CdxTab,
   CdxTabs,
   CdxTextInput,
+  CdxThumbnail,
 } from '@wikimedia/codex'
 import {
+  cdxIconArticle,
+  cdxIconArticleAdd,
+  cdxIconCheck,
   cdxIconClock,
   cdxIconEdit,
+  cdxIconSpeechBubbles,
   cdxIconEye,
   cdxIconHeart,
+  cdxIconLanguage,
+  cdxIconUpload,
   cdxIconUserContributions,
   cdxIconUserGroup,
 } from '@wikimedia/codex-icons'
@@ -23,6 +32,15 @@ import {
 import ChromeWrapper from '@/components/chrome/ChromeWrapper.vue'
 import SpecialPageWrapper from '@/components/SpecialPageWrapper.vue'
 import { useConfig } from '@/composables/useConfig'
+import { preservedQueryFromLocationQuery } from '@/appearance'
+import {
+  initial,
+  markPublished,
+  secondOpinions,
+  simulateReply,
+  type SecondOpinionRequest,
+} from '../second-opinion/secondOpinionStore'
+import { pageDetails } from '../places/placesApi'
 import { globalSkin } from '@/theme'
 import {
   compact,
@@ -48,7 +66,7 @@ const { user, realUsername } = useConfig()
 
 const username = ref(FIXTURE_USER)
 const usernameInput = ref('')
-const items = ref<Contribution[]>(FIXTURE_CONTRIBUTIONS)
+const loaded = ref<Contribution[]>(FIXTURE_CONTRIBUTIONS)
 const isFixture = ref(true)
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -58,7 +76,7 @@ async function load(name: string) {
   const clean = name.trim()
   if (!clean) {
     username.value = FIXTURE_USER
-    items.value = FIXTURE_CONTRIBUTIONS
+    loaded.value = FIXTURE_CONTRIBUTIONS
     isFixture.value = true
     error.value = null
     return
@@ -68,7 +86,7 @@ async function load(name: string) {
   loading.value = true
   error.value = null
   try {
-    items.value = await fetchContributions(clean, controller.signal)
+    loaded.value = await fetchContributions(clean, controller.signal)
     username.value = clean
     isFixture.value = false
   } catch (e: any) {
@@ -85,8 +103,95 @@ onMounted(() => {
   }
 })
 
+/* ---- Second opinions (this browser's, on the example account) ---- */
+const route = useRoute()
+const router = useRouter()
+/** Opens the article in the editor with the second opinion's comments beside it. */
+const openReview = (id: string) => {
+  const article = secondOpinions.value.find((r) => r.id === id)?.article ?? ''
+  return router.push({
+    path: '/second-opinion',
+    query: { ...preservedQueryFromLocationQuery(route.query), title: article, review: id },
+  })
+}
+
+/** Edits you asked about: waiting, reviewed, or published after the review. */
+function fromRequest(r: SecondOpinionRequest, n: number): Contribution {
+  const first = r.blocks[0] ?? { before: '', after: '' }
+  const size = r.blocks.reduce((t, b) => t + b.after.length - b.before.length, 0)
+  return {
+    id: -1 - n,
+    requestId: r.id,
+    title: r.article,
+    section: r.section,
+    summary: r.summary,
+    timestamp: r.createdAt,
+    sizeDiff: size,
+    status: r.status === 'waiting' ? 'second-opinion' : r.status === 'reviewed' ? 'reviewed' : 'live',
+    askedTo: r.reviewer,
+    reviewedBy: r.review ? r.reviewerName : undefined,
+    verdict: r.review?.verdict,
+    commentCount: r.review?.comments.length,
+    viewsSince: 0,
+    diff: first,
+  }
+}
+const sentItems = computed(() =>
+  secondOpinions.value.filter((r) => r.direction === 'sent').map(fromRequest),
+)
+/** Someone asked you to look at their edit. */
+const received = computed(() =>
+  isFixture.value
+    ? secondOpinions.value.filter((r) => r.direction === 'received' && r.status !== 'published')
+    : [],
+)
+
+const items = computed<Contribution[]>(() =>
+  isFixture.value
+    ? [...sentItems.value, ...loaded.value].sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    : loaded.value,
+)
+
+/* ---- Create something new ---- */
+const CREATE = [
+  { value: 'new', label: 'New page', icon: cdxIconArticleAdd },
+  { value: 'upload', label: 'Upload media', icon: cdxIconUpload },
+  { value: 'translate', label: 'Translation', icon: cdxIconLanguage },
+]
+const CREATE_URL: Record<string, string> = {
+  new: 'https://en.wikipedia.org/wiki/Wikipedia:Article_wizard',
+  upload: 'https://commons.wikimedia.org/wiki/Special:UploadWizard',
+  translate: 'https://en.wikipedia.org/wiki/Special:ContentTranslation',
+}
+const onCreate = (value: string | number) => openExternal(CREATE_URL[value])
+
+/* ---- Each article's photo, for the row thumbnail ---- */
+const thumbs = ref<Record<string, string | undefined>>({})
+watch(
+  () => [...new Set(items.value.map((i) => i.title))],
+  async (titles) => {
+    const missing = titles.filter((t) => !(t in thumbs.value))
+    if (!missing.length) return
+    for (const t of missing) thumbs.value[t] = undefined
+    try {
+      const found = await pageDetails(missing)
+      for (const t of missing) thumbs.value[t] = found[t]?.thumbnail
+    } catch {
+      /* rows show the placeholder */
+    }
+  },
+  { immediate: true },
+)
+
+/** Diff: inline when we have the change, the draft for second opinions, else on Wikipedia. */
+function onDiff(i: Contribution) {
+  if (i.requestId) void openReview(i.requestId)
+  else if (i.diff) openDiff.value = openDiff.value === i.id ? null : i.id
+  else openExternal(diffUrl(i.id))
+}
+
 /* ---- Filters ---- */
-type Filter = 'all' | EditStatus
+type Filter = 'all' | Exclude<EditStatus, 'reviewed'>
 const filter = ref<Filter>('all')
 const TABS: { name: Filter; label: string }[] = [
   { name: 'all', label: 'All' },
@@ -95,14 +200,16 @@ const TABS: { name: Filter; label: string }[] = [
   { name: 'reverted', label: 'Undone' },
   { name: 'second-opinion', label: 'Not published' },
 ]
-const count = (s: Filter) =>
-  s === 'all' ? items.value.length : items.value.filter((i) => i.status === s).length
+/** "Not published" holds both: waiting for the second opinion, and reviewed. */
+const inFilter = (i: Contribution, f: Filter) =>
+  f === 'all' ||
+  i.status === f ||
+  (f === 'second-opinion' && i.status === 'reviewed')
+const count = (s: Filter) => items.value.filter((i) => inFilter(i, s)).length
 const visibleTabs = computed(() => TABS.filter((t) => t.name === 'all' || count(t.name) > 0))
-watch(items, () => (filter.value = 'all'))
+watch(loaded, () => (filter.value = 'all'))
 
-const filtered = computed(() =>
-  filter.value === 'all' ? items.value : items.value.filter((i) => i.status === filter.value),
-)
+const filtered = computed(() => items.value.filter((i) => inFilter(i, filter.value)))
 const groups = computed(() => {
   const out: { label: string; items: Contribution[] }[] = []
   for (const item of filtered.value) {
@@ -115,7 +222,8 @@ const groups = computed(() => {
 })
 
 /* ---- Summary ---- */
-const published = computed(() => items.value.filter((i) => i.status !== 'second-opinion'))
+const unpublished = (i: Contribution) => i.status === 'second-opinion' || i.status === 'reviewed'
+const published = computed(() => items.value.filter((i) => !unpublished(i)))
 const stillLive = computed(
   () => published.value.filter((i) => i.status === 'live' || i.status === 'edited-since').length,
 )
@@ -130,19 +238,22 @@ const readers = computed(() => {
 })
 
 /* ---- Status copy ---- */
+/** What kind of feedback the edit got. */
 const STATUS: Record<
   EditStatus,
-  { label: string; chip: 'success' | 'notice' | 'error' | 'warning' }
+  { label: string; chip: 'success' | 'notice' | 'error' | 'warning'; icon?: any; pending?: boolean }
 > = {
-  live: { label: 'Live', chip: 'success' },
-  'edited-since': { label: 'Live · edited since', chip: 'notice' },
-  reverted: { label: 'Undone', chip: 'error' },
-  'second-opinion': { label: 'Waiting for a second opinion', chip: 'notice' },
+  live: { label: 'Accepted', chip: 'success' },
+  'edited-since': { label: 'Edited since', chip: 'notice', icon: cdxIconUserGroup },
+  reverted: { label: 'Reverted', chip: 'error' },
+  'second-opinion': { label: 'Waiting for review', chip: 'notice', icon: cdxIconClock, pending: true },
+  reviewed: { label: 'Review received', chip: 'notice', icon: cdxIconSpeechBubbles },
 }
 
 function explanation(i: Contribution): string {
   switch (i.status) {
     case 'live':
+      if (i.requestId && i.reviewedBy) return `Published after ${i.reviewedBy} reviewed it.`
       return i.viewsSince
         ? `Still in the article. About ${compact(i.viewsSince)} readers have seen it since.`
         : 'Still in the article, exactly as you left it.'
@@ -154,6 +265,12 @@ function explanation(i: Contribution): string {
       return ''
     case 'second-opinion':
       return `Not published yet. You asked ${i.askedTo} to take a look.`
+    case 'reviewed': {
+      const what =
+        i.verdict === 'good' ? 'thinks it’s ready to publish' : 'suggests some changes first'
+      const n = i.commentCount ?? 0
+      return `Not published yet. ${i.reviewedBy} ${what}${n ? `, and left ${n === 1 ? 'a comment' : `${n} comments`}` : ''}.`
+    }
   }
 }
 
@@ -174,15 +291,11 @@ const talkUrl = (u: string) =>
       class="contribs"
       :data-skin="isMobile ? 'mobile' : 'desktop'"
     >
-      <p class="contribs__intro">
-        <template v-if="isFixture">
-          Example account: <strong>{{ username }}</strong>.
-        </template>
-        <template v-else>
-          <strong>{{ username }}</strong> on English Wikipedia.
-        </template>
-        Every edit you make, and what happened to it.
-      </p>
+      <CdxButtonGroup
+        class="contribs__create"
+        :buttons="CREATE"
+        @click="onCreate"
+      />
 
       <!-- Summary -->
       <div
@@ -229,6 +342,61 @@ const talkUrl = (u: string) =>
         {{ error }}
       </CdxMessage>
 
+      <!-- Someone asked you for a second opinion -->
+      <section
+        v-if="received.length"
+        class="contribs__asked"
+      >
+        <h3 class="contribs__asked-h">
+          <CdxIcon :icon="cdxIconSpeechBubbles" /> Asked for your opinion
+        </h3>
+        <ul class="contribs__list">
+          <li
+            v-for="r in received"
+            :key="r.id"
+            class="edit edit--asked"
+          >
+            <span
+              class="contribs__avatar"
+              aria-hidden="true"
+            >{{ initial(r.author) }}</span>
+            <div class="edit__main">
+              <p class="edit__asked-text">
+                <strong>{{ r.author }}</strong> asked for your opinion on their edit to
+                <strong>{{ r.article }}</strong><template v-if="r.section">
+                  › {{ r.section }}
+                </template>
+                <span class="edit__time"> · {{ timeLabel(r.createdAt) }}</span>
+              </p>
+              <p
+                v-if="r.message"
+                class="edit__asked-message"
+              >
+                “{{ r.message }}”
+              </p>
+              <div class="edit__status">
+                <CdxInfoChip
+                  :status="r.status === 'reviewed' ? 'success' : 'notice'"
+                  :icon="r.status === 'reviewed' ? cdxIconCheck : cdxIconClock"
+                >
+                  {{ r.status === 'reviewed' ? 'Review sent' : 'Waiting for your review' }}
+                </CdxInfoChip>
+              </div>
+              <div class="edit__actions">
+                <CdxButton
+                  size="small"
+                  :action="r.status === 'reviewed' ? 'default' : 'progressive'"
+                  :weight="r.status === 'reviewed' ? 'normal' : 'primary'"
+                  @click="openReview(r.id)"
+                >
+                  {{ r.status === 'reviewed' ? 'See your review' : 'Review the edit' }}
+                </CdxButton>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </section>
+
       <!-- Filters -->
       <CdxTabs
         v-model:active="filter"
@@ -270,8 +438,12 @@ const talkUrl = (u: string) =>
             v-for="i in g.items"
             :key="i.id"
             class="edit"
-            :class="`edit--${i.status}`"
           >
+            <CdxThumbnail
+              :thumbnail="thumbs[i.title] ? { url: thumbs[i.title]! } : null"
+              :placeholder-icon="cdxIconArticle"
+              class="edit__thumb"
+            />
             <div class="edit__main">
               <div class="edit__head">
                 <a
@@ -279,9 +451,7 @@ const talkUrl = (u: string) =>
                   target="_blank"
                   rel="noopener"
                   class="edit__title"
-                >{{
-                  i.title
-                }}</a>
+                >{{ i.title }}</a>
                 <span
                   v-if="i.section"
                   class="edit__section"
@@ -292,6 +462,12 @@ const talkUrl = (u: string) =>
                 >
                   {{ i.sizeDiff > 0 ? '+' : '' }}{{ i.sizeDiff }}
                 </span>
+                <a
+                  v-if="!isMobile"
+                  href="#"
+                  class="edit__diff-link"
+                  @click.prevent="onDiff(i)"
+                ><CdxIcon :icon="cdxIconEye" /> Diff</a>
               </div>
               <p class="edit__summary">
                 <template v-if="i.summary">
@@ -301,101 +477,106 @@ const talkUrl = (u: string) =>
                   v-else
                   class="edit__muted"
                 >No edit summary</span>
-                <span class="edit__time"> · {{ timeLabel(i.timestamp) }}</span>
+                · {{ timeLabel(i.timestamp) }}
               </p>
 
-              <div class="edit__status">
-                <CdxInfoChip
-                  :status="STATUS[i.status].chip"
-                  :icon="
-                    i.status === 'second-opinion'
-                      ? cdxIconClock
-                      : i.status === 'edited-since'
-                        ? cdxIconUserGroup
-                        : undefined
-                  "
-                >
-                  {{ STATUS[i.status].label }}
-                </CdxInfoChip>
-                <small
-                  v-if="i.status !== 'reverted'"
-                  class="edit__why"
-                >{{ explanation(i) }}</small>
-              </div>
-
-              <!-- Undone: who, why, what to do next -->
-              <div
+              <!-- Reverted: the chip, then who and why beside "Try again" -->
+              <CdxInfoChip
                 v-if="i.status === 'reverted'"
-                class="edit__reverted"
+                status="error"
+                class="edit__chip"
               >
-                <p class="edit__reverted-text">
+                {{ STATUS.reverted.label }}
+              </CdxInfoChip>
+
+              <div class="edit__foot">
+                <p
+                  v-if="i.status === 'reverted'"
+                  class="edit__why"
+                >
                   <template v-if="i.revertedBy">
                     Undone by
                     <a
                       :href="talkUrl(i.revertedBy)"
                       target="_blank"
                       rel="noopener"
-                    >{{
-                      i.revertedBy
-                    }}</a>.
-                    <template v-if="i.revertReason">
-                      Reason: {{ i.revertReason }}.
-                    </template>
+                    >{{ i.revertedBy }}</a>.
+                    <em>
+                      <template v-if="i.revertReason">Reason: {{ i.revertReason }}. </template>
+                      Edits with a source are much more likely to stay.
+                    </em>
                   </template>
                   <template v-else>
-                    Someone undid this edit.
+                    Someone undid this edit. <em>Edits with a source are much more likely to stay.</em>
                   </template>
-                  Edits with a source are much more likely to stay.
                 </p>
-                <div class="edit__actions">
-                  <CdxButton
-                    v-if="i.diff"
-                    size="small"
-                    @click="openDiff = openDiff === i.id ? null : i.id"
+                <p
+                  v-else
+                  class="edit__why"
+                >
+                  <CdxInfoChip
+                    :status="STATUS[i.status].chip"
+                    :icon="STATUS[i.status].icon"
+                    class="edit__chip"
+                    :class="{ 'edit__chip--pending': STATUS[i.status].pending }"
                   >
-                    {{ openDiff === i.id ? 'Hide' : 'See' }} what was undone
-                  </CdxButton>
-                  <CdxButton
-                    v-else
-                    size="small"
-                    @click="openExternal(diffUrl(i.id))"
-                  >
-                    See your edit
-                  </CdxButton>
-                  <CdxButton
-                    size="small"
-                    weight="quiet"
-                    action="progressive"
-                  >
-                    <CdxIcon :icon="cdxIconEdit" /> Try again with a source
-                  </CdxButton>
-                  <CdxButton
-                    v-if="i.revertedBy && !i.revertedBy.includes('Bot')"
-                    size="small"
-                    weight="quiet"
-                  >
-                    Ask {{ i.revertedBy }} why
+                    {{ STATUS[i.status].label }}
+                  </CdxInfoChip>
+                  {{ explanation(i) }}
+                </p>
+
+                <div
+                  v-if="i.status === 'reverted'"
+                  class="edit__actions"
+                >
+                  <CdxButton size="small">
+                    Try again
                   </CdxButton>
                 </div>
-              </div>
-
-              <div
-                v-if="i.status === 'second-opinion'"
-                class="edit__actions"
-              >
-                <CdxButton
-                  size="small"
-                  @click="openDiff = openDiff === i.id ? null : i.id"
+                <div
+                  v-else-if="i.status === 'second-opinion'"
+                  class="edit__actions"
                 >
-                  See your draft
-                </CdxButton>
-                <CdxButton
-                  size="small"
-                  weight="quiet"
-                  action="progressive"
+                  <CdxButton
+                    v-if="i.requestId"
+                    size="small"
+                    weight="quiet"
+                    @click="simulateReply(i.requestId)"
+                  >
+                    Simulate a reply (prototype)
+                  </CdxButton>
+                  <CdxButton
+                    size="small"
+                    @click="onDiff(i)"
+                  >
+                    View your draft
+                  </CdxButton>
+                  <CdxButton
+                    size="small"
+                    action="progressive"
+                    @click="i.requestId && markPublished(i.requestId)"
+                  >
+                    Publish
+                  </CdxButton>
+                </div>
+                <div
+                  v-else-if="i.status === 'reviewed' && i.requestId"
+                  class="edit__actions"
                 >
-                  Publish now
-                </CdxButton>
+                  <CdxButton
+                    size="small"
+                    @click="openReview(i.requestId)"
+                  >
+                    See {{ i.commentCount ? `comments (${i.commentCount})` : 'review' }}
+                  </CdxButton>
+                  <CdxButton
+                    size="small"
+                    action="progressive"
+                    @click="markPublished(i.requestId)"
+                  >
+                    Publish
+                  </CdxButton>
+                </div>
               </div>
 
               <div
@@ -428,20 +609,6 @@ const talkUrl = (u: string) =>
                 />
                 <small>Thanked by {{ i.thanks.join(' and ') }}</small>
               </p>
-            </div>
-
-            <div
-              v-if="!isMobile && i.status !== 'second-opinion'"
-              class="edit__links"
-            >
-              <a
-                :href="diffUrl(i.id)"
-                target="_blank"
-                rel="noopener"
-              ><CdxIcon
-                :icon="cdxIconEye"
-                size="small"
-              /> Diff</a>
             </div>
           </li>
         </ul>
@@ -485,9 +652,8 @@ const talkUrl = (u: string) =>
 .contribs[data-skin='mobile'] {
   padding-inline: var(--spacing-100);
 }
-.contribs__intro {
-  margin: 0 0 var(--spacing-150);
-  color: var(--color-subtle);
+.contribs__create {
+  margin-bottom: var(--spacing-150);
 }
 
 /* Summary tiles */
@@ -549,22 +715,18 @@ const talkUrl = (u: string) =>
   border-radius: var(--border-radius-base);
 }
 
-/* One edit */
+/* One edit: thumbnail | title, summary, feedback chip; actions bottom right */
 .edit {
   display: flex;
   gap: var(--spacing-100);
   margin: 0;
   padding: var(--spacing-100);
-  border-left: var(--border-width-thick) var(--border-style-base) transparent;
 }
 .edit + .edit {
   border-top: var(--border-width-base) var(--border-style-base) var(--border-color-subtle);
 }
-.edit--reverted {
-  border-left-color: var(--border-color-error);
-}
-.edit--second-opinion {
-  border-left-color: var(--border-color-progressive);
+.edit__thumb {
+  flex-shrink: 0;
 }
 .edit__main {
   flex: 1;
@@ -580,14 +742,11 @@ const talkUrl = (u: string) =>
   font-weight: var(--font-weight-bold);
 }
 .edit__section,
-.edit__time,
 .edit__muted {
   color: var(--color-subtle);
 }
 .edit__size {
-  margin-left: auto;
-  font-size: var(--font-size-small);
-  line-height: var(--line-height-small);
+  margin-inline-start: auto;
 }
 .edit__size--add {
   color: var(--color-success);
@@ -595,29 +754,60 @@ const talkUrl = (u: string) =>
 .edit__size--del {
   color: var(--color-destructive);
 }
+.edit__diff-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-25);
+  white-space: nowrap;
+}
 .edit__summary {
   margin: var(--spacing-12) 0 var(--spacing-50);
-}
-.edit__status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-50);
-}
-.edit__why {
   color: var(--color-subtle);
 }
-.edit__reverted {
+.edit__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-50) var(--spacing-100);
+}
+.edit__why {
+  flex: 1 1 20rem;
+  margin: 0;
+  color: var(--color-subtle);
+}
+.edit__chip {
+  margin-inline-end: var(--spacing-50);
+  vertical-align: middle;
+}
+.edit__main > .edit__chip {
+  margin-bottom: var(--spacing-50);
+}
+.edit__time {
+  color: var(--color-subtle);
+}
+.edit__status {
   margin-top: var(--spacing-50);
 }
-.edit__reverted-text {
-  margin: 0 0 var(--spacing-50);
+/* CODEX+ CdxInfoChip: a custom icon only shows on notice chips; waiting reads as warning (yellow). */
+.edit__chip--pending {
+  border-color: var(--border-color-warning);
+  background-color: var(--background-color-warning-subtle);
+}
+.edit__chip--pending :deep(.cdx-info-chip__icon) {
+  color: var(--color-icon-warning);
 }
 .edit__actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--spacing-50);
-  margin-top: var(--spacing-50);
+  margin-inline-start: auto;
+}
+/* CODEX+ CdxButton: no caption-size button; small buttons with Codex Small (caption) text. */
+.edit__actions :deep(.cdx-button) {
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
 }
 .edit__diff {
   margin-top: var(--spacing-75);
@@ -643,12 +833,49 @@ const talkUrl = (u: string) =>
   margin: var(--spacing-50) 0 0;
   color: var(--color-subtle);
 }
-.edit__links a {
+/* Asked for your opinion */
+.contribs__asked {
+  margin-bottom: var(--spacing-150);
+}
+/* Codex Heading 4 */
+.contribs__asked-h {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-50);
+  margin: 0 0 var(--spacing-50);
+  padding: 0;
+  border: 0;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-large);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-large);
+}
+.edit__asked-text {
+  margin: 0;
+}
+.edit__asked-message {
+  margin: var(--spacing-25) 0 var(--spacing-50);
+  color: var(--color-subtle);
+}
+.contribs__avatar {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-25);
-  white-space: nowrap;
+  justify-content: center;
+  width: var(--size-200);
+  height: var(--size-200);
+  border-radius: var(--border-radius-circle);
+  background: var(--background-color-progressive);
+  color: var(--color-inverted-fixed);
+  font-weight: var(--font-weight-bold);
 }
+.contribs__avatar--small {
+  width: var(--size-125);
+  height: var(--size-125);
+  border: var(--border-width-base) var(--border-style-base) var(--color-inverted-fixed);
+  font-size: var(--font-size-x-small);
+}
+
 .contribs__search {
   margin-top: var(--spacing-200);
 }

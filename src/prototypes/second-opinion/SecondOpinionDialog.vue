@@ -10,9 +10,16 @@ import {
   CdxTextArea,
   CdxTextInput,
 } from '@wikimedia/codex'
-import { cdxIconCopy, cdxIconLink, cdxIconShare } from '@wikimedia/codex-icons'
+import {
+  cdxIconArrowPrevious,
+  cdxIconClose,
+  cdxIconCopy,
+  cdxIconLink,
+  cdxIconShare,
+} from '@wikimedia/codex-icons'
 
 import { encodeDraft, type SharedDraft } from './draft'
+import { MENTOR_NAME } from './secondOpinionStore'
 
 const props = defineProps<{
   open: boolean
@@ -23,14 +30,24 @@ const props = defineProps<{
   blocks: { before: string; after: string }[]
 }>()
 
+export interface SentTo {
+  who: 'mentor' | 'volunteer' | 'someone'
+  /** How the author describes them: "your mentor, Samwalton9". */
+  reviewer: string
+  /** Name alone, for avatars. */
+  reviewerName: string
+  message: string
+}
+
 const emit = defineEmits<{
   close: []
-  sent: [to: string]
+  /** Back to the save dialog. */
+  back: []
+  sent: [to: SentTo]
 }>()
 
 type Who = 'mentor' | 'volunteer' | 'someone'
 const who = ref<Who>('mentor')
-const canSuggest = ref<'comment' | 'suggest'>('suggest')
 const message = ref('')
 const step = ref<'form' | 'link'>('form')
 const copied = ref(false)
@@ -44,7 +61,7 @@ watch(
   },
 )
 
-const MENTOR = 'Samwalton9'
+const MENTOR = MENTOR_NAME
 
 const router = useRouter()
 const link = computed(() => {
@@ -53,7 +70,7 @@ const link = computed(() => {
     author: props.author,
     summary: props.summary,
     message: message.value.trim(),
-    canSuggest: canSuggest.value === 'suggest',
+    canSuggest: true,
     blocks: props.blocks,
   }
   const href = router.resolve({
@@ -84,16 +101,41 @@ function nativeShare() {
 
 const primaryLabel = computed(() => (who.value === 'someone' ? 'Create link' : 'Send'))
 
+function sentTo(): SentTo {
+  const text = message.value.trim()
+  if (who.value === 'mentor')
+    return { who: 'mentor', reviewer: `your mentor, ${MENTOR}`, reviewerName: MENTOR, message: text }
+  if (who.value === 'volunteer')
+    return {
+      who: 'volunteer',
+      reviewer: 'an experienced volunteer',
+      reviewerName: 'A volunteer',
+      message: text,
+    }
+  return {
+    who: 'someone',
+    reviewer: 'someone you shared a link with',
+    reviewerName: 'Someone',
+    message: text,
+  }
+}
+
 function primary() {
   if (step.value === 'link') {
-    emit('sent', 'someone')
+    emit('sent', sentTo())
     return
   }
   if (who.value === 'someone') {
     step.value = 'link'
     return
   }
-  emit('sent', who.value === 'mentor' ? `your mentor, ${MENTOR}` : 'an experienced volunteer')
+  emit('sent', sentTo())
+}
+
+/** Back: from the link to the form, from the form to the save dialog. */
+function back() {
+  if (step.value === 'link') step.value = 'form'
+  else emit('back')
 }
 
 const openModel = computed({
@@ -110,12 +152,34 @@ const openModel = computed({
     class="so-dialog"
     :class="{ 'so-dialog--mobile': mobile }"
     title="Ask for a second opinion"
-    :use-close-button="true"
     :primary-action="{ label: step === 'link' ? 'Done' : primaryLabel, actionType: 'progressive' }"
     :default-action="step === 'form' ? { label: 'Cancel' } : undefined"
     @primary="primary"
     @default="emit('close')"
   >
+    <!-- Back to the save dialog, left of the title (as VE's process dialogs) -->
+    <template #header>
+      <div class="so-dialog__header">
+        <CdxButton
+          weight="quiet"
+          aria-label="Back"
+          @click="back"
+        >
+          <CdxIcon :icon="cdxIconArrowPrevious" />
+        </CdxButton>
+        <h2 class="so-dialog__title">
+          Ask for a second opinion
+        </h2>
+        <CdxButton
+          weight="quiet"
+          aria-label="Close"
+          @click="emit('close')"
+        >
+          <CdxIcon :icon="cdxIconClose" />
+        </CdxButton>
+      </div>
+    </template>
+
     <template v-if="step === 'form'">
       <p class="so-dialog__lead">
         Someone can look at your changes before they go live. Nothing is published until you decide.
@@ -152,32 +216,12 @@ const openModel = computed({
         >
           Someone you know
           <template #description>
-            Share a link by WhatsApp or anywhere else. They don't need an account.
+            Share a link with anyone else.
           </template>
         </CdxRadio>
       </CdxField>
 
-      <CdxField is-fieldset>
-        <template #label>
-          What can they do?
-        </template>
-        <CdxRadio
-          v-model="canSuggest"
-          name="so-can"
-          input-value="suggest"
-          inline
-        >
-          Comment and suggest changes
-        </CdxRadio>
-        <CdxRadio
-          v-model="canSuggest"
-          name="so-can"
-          input-value="comment"
-          inline
-        >
-          Only comment
-        </CdxRadio>
-      </CdxField>
+
 
       <CdxField :optional="true">
         <template #label>
@@ -254,6 +298,23 @@ const openModel = computed({
 }
 .so-dialog__lead {
   margin-top: 0;
+}
+.so-dialog__header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-50);
+}
+/* Codex Heading 3 (the dialog title's style) */
+.so-dialog__title {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-x-large);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-x-large);
+  color: var(--color-base);
 }
 .so-dialog__link {
   display: flex;

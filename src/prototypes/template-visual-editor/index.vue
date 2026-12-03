@@ -55,6 +55,20 @@ const TASK_SUGGESTION_TYPES: Record<string, SuggestionTypeId[]> = {
     'headingLevel',
   ],
   update: ['textMatch-relative-time-ref'],
+  // From "Places that need you". With no image to add, it falls back to the
+  // information one (the first of these on the page is opened).
+  photo: ['addImage', 'addInformation'],
+  info: ['addInformation'],
+  fixes: [
+    'doubleBold',
+    'duplicateLink',
+    'headingLevel',
+    'imageCaption',
+    'yearLink',
+    'textMatch-cliches',
+    'textMatch-editorializing',
+    'textMatch-relative-time-ref',
+  ],
 }
 
 // Read once, then dropped from the URL so it doesn't follow on to later pages.

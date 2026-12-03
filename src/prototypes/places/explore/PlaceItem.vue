@@ -3,24 +3,34 @@
  * One place in a list: image, article, what it needs, and the "Add to your
  * plan" toggle — at the item's top-right corner when the list has room
  * (desktop), under the text when it doesn't.
+ *
+ * Clicking the item opens its article in the Visual Editor, scrolled to the
+ * suggestion for what it needs (the list's tab first), as Suggested edits do.
  */
 import { computed } from 'vue'
 import { CdxIcon, CdxInfoChip, CdxThumbnail, CdxToggleButton } from '@wikimedia/codex'
+import type { Icon } from '@wikimedia/codex-icons'
 import {
   cdxIconArticle,
   cdxIconBookmark,
   cdxIconBookmarkOutline,
   cdxIconCamera,
+  cdxIconLightbulb,
+  cdxIconQuotes,
 } from '@wikimedia/codex-icons'
 
-import { formatDistance } from '../placesApi'
+import { VISUAL_EDITOR_TEMPLATE_PATH } from '@/composables/webTemplatePaths'
+import { useWikiPrototypeNavigation } from '@/composables/useWikiPrototypeNavigation'
+import { editorTask, formatDistance, NEED_LABEL, type Need } from '../placesApi'
 import type { PlanItem } from '../placesStore'
 
 const props = defineProps<{
   place: PlanItem
   inPlan: boolean
-  /** Items in a plan: on a subtle background, with a handle to reorder them. */
+  /** Items in a plan: on a subtle background. */
   planned?: boolean
+  /** The need the editor opens on when the article has it (the list's tab). */
+  preferredNeed?: Need
 }>()
 
 const emit = defineEmits<{ toggle: [] }>()
@@ -30,8 +40,38 @@ const inPlanModel = computed({
   set: () => emit('toggle'),
 })
 
-const articleUrl = (t: string) =>
-  `https://en.wikipedia.org/wiki/${encodeURIComponent(t.replace(/ /g, '_'))}`
+const NEED_ICON: Record<Need, Icon> = {
+  photo: cdxIconCamera,
+  info: cdxIconArticle,
+  citations: cdxIconQuotes,
+  fixes: cdxIconLightbulb,
+}
+const needs = computed(() => (Object.keys(NEED_LABEL) as Need[]).filter((n) => props.place.needs.includes(n)))
+
+const { navigateToWikiPrototype, resolveWikiPrototypeUrl } = useWikiPrototypeNavigation()
+const editorQuery = computed(() => {
+  const task = editorTask(props.place.needs, props.preferredNeed)
+  return task ? { task } : undefined
+})
+const editorUrl = computed(
+  () => resolveWikiPrototypeUrl(VISUAL_EDITOR_TEMPLATE_PATH, props.place.title, editorQuery.value) ?? undefined,
+)
+
+function openInEditor(): void {
+  navigateToWikiPrototype(VISUAL_EDITOR_TEMPLATE_PATH, props.place.title, editorQuery.value)
+}
+
+/** The title link, or anywhere on the item that isn't another control. Modified clicks open a new tab. */
+function onClick(event: MouseEvent): void {
+  if (event.defaultPrevented || event.button !== 0) return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const target = event.target as Element
+  const control = target.closest('a, button')
+  if (control && !control.classList.contains('place__title')) return
+  event.preventDefault()
+  openInEditor()
+}
+
 const uploadUrl = (t: string) =>
   `https://commons.wikimedia.org/wiki/Special:UploadWizard?description=${encodeURIComponent(t)}`
 </script>
@@ -39,14 +79,9 @@ const uploadUrl = (t: string) =>
 <template>
   <div
     class="place"
-    :class="{ 'place--planned': planned, 'place--has-handle': $slots.handle }"
+    :class="{ 'place--planned': planned }"
+    @click="onClick"
   >
-    <span
-      v-if="$slots.handle"
-      class="place__handle"
-    >
-      <slot name="handle" />
-    </span>
     <CdxThumbnail
       :thumbnail="place.thumbnail ? { url: place.thumbnail } : null"
       :placeholder-icon="cdxIconCamera"
@@ -54,9 +89,7 @@ const uploadUrl = (t: string) =>
     />
     <div class="place__body">
       <a
-        :href="articleUrl(place.title)"
-        target="_blank"
-        rel="noopener"
+        :href="editorUrl"
         class="place__title"
       >{{ place.title }}</a>
       <small
@@ -64,18 +97,16 @@ const uploadUrl = (t: string) =>
         class="place__desc"
       >{{ place.description }}</small>
       <div class="place__meta">
-        <small class="place__dist">{{ formatDistance(place.distance) }}</small>
+        <small
+          v-if="place.distance !== undefined"
+          class="place__dist"
+        >{{ formatDistance(place.distance) }}</small>
         <CdxInfoChip
-          v-if="place.needs.includes('photo')"
-          :icon="cdxIconCamera"
+          v-for="need in needs"
+          :key="need"
+          :icon="NEED_ICON[need]"
         >
-          Needs a photo
-        </CdxInfoChip>
-        <CdxInfoChip
-          v-if="place.needs.includes('info')"
-          :icon="cdxIconArticle"
-        >
-          Needs more information
+          {{ NEED_LABEL[need] }}
         </CdxInfoChip>
       </div>
       <a
@@ -117,19 +148,11 @@ const uploadUrl = (t: string) =>
   padding: var(--spacing-75) var(--spacing-50);
   border-bottom: var(--border-width-base) var(--border-style-base) var(--border-color-subtle);
 }
-.place--has-handle {
-  grid-template-columns: auto auto minmax(0, 1fr);
-  grid-template-areas:
-    'handle thumb body'
-    'handle thumb toggle';
-  column-gap: var(--spacing-50);
+.place:hover {
+  background-color: var(--background-color-interactive-subtle--hover);
 }
 .place--planned {
   background-color: var(--background-color-neutral-subtle);
-}
-.place__handle {
-  grid-area: handle;
-  align-self: center;
 }
 .place__thumb {
   grid-area: thumb;
@@ -164,10 +187,6 @@ const uploadUrl = (t: string) =>
   .place {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: 'thumb body toggle';
-  }
-  .place--has-handle {
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
-    grid-template-areas: 'handle thumb body toggle';
   }
   .place__toggle {
     align-self: start;
