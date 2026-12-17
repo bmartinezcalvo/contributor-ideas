@@ -37,7 +37,6 @@ import {
   initial,
   markPublished,
   secondOpinions,
-  simulateReply,
   type SecondOpinionRequest,
 } from '../second-opinion/secondOpinionStore'
 import { pageDetails } from '../places/placesApi'
@@ -537,14 +536,6 @@ const talkUrl = (u: string) =>
                   v-else-if="i.status === 'second-opinion'"
                   class="edit__actions"
                 >
-                  <CdxButton
-                    v-if="i.requestId"
-                    size="small"
-                    weight="quiet"
-                    @click="simulateReply(i.requestId)"
-                  >
-                    Simulate a reply (prototype)
-                  </CdxButton>
                   <CdxButton
                     size="small"
                     @click="onDiff(i)"

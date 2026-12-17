@@ -73,21 +73,36 @@ function seed(): SecondOpinionRequest[] {
       id: 'seed-waiting',
       direction: 'sent',
       article: 'Retiro Park',
-      section: 'Crystal Palace',
+      section: 'Features',
       author: 'Lucía Reads',
       reviewer: `your mentor, ${MENTOR_NAME}`,
       reviewerName: MENTOR_NAME,
-      summary: 'Added opening hours and the 2024 restoration',
+      summary: 'Added a paragraph about the Crystal Palace',
       message: 'Is this written clearly? It is my first edit.',
       blocks: [
         {
-          before: 'The Crystal Palace was built in 1887.',
+          before: '',
+          section: 'Features',
           after:
-            'The Crystal Palace was built in 1887 and reopened in 2024 after a two-year restoration.',
+            'The Crystal Palace, a glass and iron pavilion built in 1887 for the Philippine Islands Exhibition, reopened in 2024 after a two-year restoration. It is now managed by the Museo Reina Sofía, which uses it for contemporary art installations. Entry is free, and the palace is open every day except when an installation is being set up.',
         },
       ],
       createdAt: minutesAgo(120),
-      status: 'waiting',
+      status: 'reviewed',
+      review: {
+        verdict: 'changes',
+        note: 'Thanks for asking! This is a good addition. One small thing before you publish.',
+        comments: [
+          {
+            id: 'c-retiro',
+            author: MENTOR_NAME,
+            quote: 'reopened in 2024 after a two-year restoration',
+            text: 'Could you add a source for the restoration dates? The museum’s announcement or a news article is enough.',
+            replies: [],
+          },
+        ],
+        at: minutesAgo(40),
+      },
     },
     {
       id: 'seed-reviewed',

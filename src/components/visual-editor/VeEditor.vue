@@ -596,8 +596,27 @@ function applyAuthorBlocks(surface: HTMLElement, blocks: SecondOpinionBlock[]): 
     el.appendChild(t)
     return rangeOf(t)
   }
+  /* Where a new paragraph goes: after the last paragraph of its section. */
+  const sectionEnd = (name?: string): Element | null => {
+    if (!name) return null
+    const heading = Array.from(surface.querySelectorAll('section > :is(h2, h3, h4, h5, h6)')).find(
+      (h) => squash(h.textContent ?? '') === squash(name),
+    )
+    if (!heading?.parentElement) return null
+    const paras = Array.from(heading.parentElement.children).filter((c) => c.tagName === 'P')
+    return paras.at(-1) ?? heading
+  }
   const out: Range[] = []
   for (const b of blocks) {
+    if (!b.before) {
+      const at = sectionEnd(b.section) ?? lead
+      if (!at) continue
+      const p = document.createElement('p')
+      p.textContent = b.after
+      at.after(p)
+      out.push(rangeOf(p))
+      continue
+    }
     const el = b.before ? candidates.find((e) => blockText(e) === b.before) : undefined
     const added = b.before && b.after.startsWith(b.before) ? b.after.slice(b.before.length) : null
     if (el && added !== null) out.push(append(el, added))
@@ -2682,15 +2701,20 @@ const titleFor = (f: Finding) =>
   box-shadow: 0 0 0 1px var(--border-color-success, #099979);
 }
 
+/* Pink with an underline, so commented words still stand out inside a green change. */
 .ve-hl--comment {
-  background-color: var(--background-color-option-pink, #f5ebf2);
+  background-color: color-mix(in srgb, var(--border-color-option-pink, #b5739e) 22%, var(--background-color-option-pink, #f5ebf2));
+  border-radius: 0;
+  box-shadow: inset 0 -2px 0 var(--border-color-option-pink, #b5739e);
 }
 
 .ve-hl--comment-active {
-  background-color: color-mix(in srgb, var(--border-color-option-pink, #b5739e) 25%, var(--background-color-option-pink, #f5ebf2));
+  background-color: color-mix(in srgb, var(--border-color-option-pink, #b5739e) 40%, var(--background-color-option-pink, #f5ebf2));
 }
 
+/* Beside the change's green bar, not on top of it. */
 .ve-hl-bar--comment {
+  left: -17px;
   background-color: var(--border-color-option-pink, #b5739e);
 }
 

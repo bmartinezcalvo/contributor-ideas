@@ -6,8 +6,11 @@ import { ref, shallowRef } from 'vue'
  * hands over the changes and summary. Null (default) = production dialog.
  */
 export interface SecondOpinionBlock {
+  /** Empty for a new paragraph. */
   before: string
   after: string
+  /** A new paragraph goes at the end of this section (by its heading); else after the lead. */
+  section?: string
 }
 
 export const secondOpinionHandler = shallowRef<
