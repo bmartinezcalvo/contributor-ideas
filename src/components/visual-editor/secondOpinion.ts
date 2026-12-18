@@ -9,8 +9,13 @@ export interface SecondOpinionBlock {
   /** Empty for a new paragraph. */
   before: string
   after: string
-  /** A new paragraph goes at the end of this section (by its heading); else after the lead. */
+  /**
+   * A new paragraph goes at the end of this section (by its heading); else after the lead.
+   * With `newSection`, the new section goes after this one.
+   */
   section?: string
+  /** A whole new section with this heading; `after` holds its paragraphs, split by blank lines. */
+  newSection?: string
 }
 
 export const secondOpinionHandler = shallowRef<
@@ -57,7 +62,7 @@ export interface ReviewSession {
   you: string
   /** The author's changes, applied to the article when the editor opens. */
   blocks: SecondOpinionBlock[]
-  /** Who made the changes, for the marker beside them ("Marta Gil", "You"). */
+  /** Who made the changes, for the marker beside them ("Emily Carter", "You"). */
   changesBy: string
   /** Edited in place by the editor: the prototype watches and saves them. */
   comments: EditorComment[]

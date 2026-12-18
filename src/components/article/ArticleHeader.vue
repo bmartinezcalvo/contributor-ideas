@@ -10,6 +10,7 @@ import {
   CdxToastContainer,
 } from '@wikimedia/codex'
 import {
+  cdxIconArticle,
   cdxIconBookmark,
   cdxIconBookmarkOutline,
   cdxIconDownTriangle,
@@ -31,6 +32,7 @@ import {
 import { preservedQueryFromLocationQuery } from '@/appearance/url-query'
 import { useConfig } from '@/composables/useConfig'
 import { normalizeWikiPageTitleInput, pageListContains } from '@/config'
+import { readModeChanges } from '@/composables/useReadModeChanges'
 import { globalSkin, PROTOWIKI_CHROME_SKIN } from '@/theme'
 import type { Skin } from '@/theme'
 
@@ -86,6 +88,10 @@ const inheritedSkin = inject(PROTOWIKI_CHROME_SKIN)
 const effectiveSkin = computed<Skin>(() => props.skin ?? inheritedSkin?.value ?? globalSkin.value)
 const { user, displayName, currentUserPageLists, toggleCurrentUserPageInList } = useConfig()
 const isLoggedOut = computed(() => user.value === 'logged-out')
+/** Mock settings → Others: desktop page actions as icon-only buttons (not on the Main Page). */
+const iconOnlyActions = computed(
+  () => readModeChanges.value.iconOnlyTabs && effectiveSkin.value === 'desktop' && !props.mainPage,
+)
 /** Main Page on mobile: no tabs or toolbar, only the heading. */
 const bareMainPage = computed(() => props.mainPage && effectiveSkin.value === 'mobile')
 /** Logged-in Main Page on mobile: the heading is a visible greeting. */
@@ -210,8 +216,76 @@ function onLanguagePick(row: ArticleLanguageLink) {
         <a href="#" class="article-header__tab" @click.prevent="$emit('talkClick')"> Talk </a>
       </nav>
 
+      <!-- Mock settings → Others → "Icon-only tabs on desktop": quiet icon buttons; the label shows on hover. -->
       <nav
-        v-if="effectiveSkin === 'desktop'"
+        v-if="iconOnlyActions"
+        class="article-header__actions article-header__actions--icons"
+        aria-label="Page actions"
+      >
+        <!-- Only the other mode: Read while editing, Edit while reading. -->
+        <CdxButton
+          v-if="activeView === 'edit'"
+          class="article-header__icon-action label-on-hover"
+          weight="quiet"
+          aria-label="Read"
+          @click="$emit('readClick')"
+        >
+          <CdxIcon :icon="cdxIconArticle" />
+          <span class="label-on-hover__label">Read</span>
+        </CdxButton>
+        <CdxButton
+          v-else
+          class="article-header__icon-action label-on-hover"
+          weight="quiet"
+          aria-label="Edit article"
+          @click="$emit('editClick')"
+        >
+          <CdxIcon :icon="cdxIconEdit" />
+          <span class="label-on-hover__label">Edit article</span>
+        </CdxButton>
+        <CdxButton
+          class="article-header__icon-action label-on-hover"
+          weight="quiet"
+          aria-label="View history"
+          @click="$emit('historyClick')"
+        >
+          <CdxIcon :icon="cdxIconHistory" />
+          <span class="label-on-hover__label">View history</span>
+        </CdxButton>
+        <template v-if="!isLoggedOut">
+          <CdxButton
+            class="article-header__icon-action label-on-hover"
+            weight="quiet"
+            :aria-label="isWatched ? 'Unwatch' : 'Watch'"
+            :aria-pressed="isWatched"
+            @click="onWatchClick"
+          >
+            <CdxIcon :icon="isWatched ? cdxIconUnStar : cdxIconStar" />
+            <span class="label-on-hover__label">{{ isWatched ? 'Unwatch' : 'Watch' }}</span>
+          </CdxButton>
+          <CdxButton
+            class="article-header__icon-action label-on-hover"
+            weight="quiet"
+            :aria-label="isBookmarked ? 'Remove from saved items' : 'Save page'"
+            :aria-pressed="isBookmarked"
+            @click="onBookmarkClick"
+          >
+            <CdxIcon :icon="isBookmarked ? cdxIconBookmark : cdxIconBookmarkOutline" />
+            <span class="label-on-hover__label">{{ isBookmarked ? 'Saved' : 'Save' }}</span>
+          </CdxButton>
+        </template>
+        <CdxButton
+          class="article-header__icon-action label-on-hover"
+          weight="quiet"
+          aria-label="More"
+          @click="$emit('moreClick')"
+        >
+          <CdxIcon :icon="cdxIconEllipsis" />
+          <span class="label-on-hover__label">More</span>
+        </CdxButton>
+      </nav>
+      <nav
+        v-else-if="effectiveSkin === 'desktop'"
         class="article-header__actions"
         aria-label="Page actions"
       >
@@ -582,9 +656,19 @@ function onLanguagePick(row: ArticleLanguageLink) {
 }
 
 /* Typography only — leave Codex horizontal padding untouched (Vector MenuTabs parity). */
-.article-header__actions :deep(.cdx-button:not(.cdx-button--icon-only)) {
+.article-header__actions :deep(.cdx-button:not(.cdx-button--icon-only):not(.label-on-hover)) {
   font-size: var(--font-size-small, 14px);
   font-weight: var(--font-weight-normal);
+}
+
+/* Icon-only page actions (Mock settings → Others). Quiet medium buttons, square
+   until hovered or focused, then the label appears beside the icon. */
+.article-header__actions--icons {
+  gap: var(--spacing-125, 20px);
+  flex-wrap: nowrap;
+}
+.article-header__actions--icons .article-header__icon-action:last-child {
+  margin-inline-end: calc(-1 * var(--spacing-25, 4px));
 }
 
 /* Vector 2022: bookmark overhangs the toolbar inset on the right only. */

@@ -606,8 +606,32 @@ function applyAuthorBlocks(surface: HTMLElement, blocks: SecondOpinionBlock[]): 
     const paras = Array.from(heading.parentElement.children).filter((c) => c.tagName === 'P')
     return paras.at(-1) ?? heading
   }
+  /* A new section: after the named one (or the lead's), heading and paragraphs as one change. */
+  const addSection = (b: SecondOpinionBlock): Range | null => {
+    const heading = Array.from(surface.querySelectorAll('section > h2')).find(
+      (h) => squash(h.textContent ?? '') === squash(b.section ?? ''),
+    )
+    const anchor = heading?.parentElement ?? lead?.closest('section') ?? lead
+    if (!anchor) return null
+    const section = document.createElement('section')
+    const h2 = document.createElement('h2')
+    h2.textContent = b.newSection!
+    section.appendChild(h2)
+    for (const text of b.after.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean)) {
+      const p = document.createElement('p')
+      p.textContent = text
+      section.appendChild(p)
+    }
+    anchor.after(section)
+    return rangeOf(section)
+  }
   const out: Range[] = []
   for (const b of blocks) {
+    if (b.newSection) {
+      const r = addSection(b)
+      if (r) out.push(r)
+      continue
+    }
     if (!b.before) {
       const at = sectionEnd(b.section) ?? lead
       if (!at) continue
@@ -681,8 +705,25 @@ function measureComments(origin: DOMRect) {
     Array.from(r.getClientRects())
       .filter((b) => b.width >= 1 && b.height >= 1)
       .map((b) => ({ top: b.top - origin.top, left: b.left - origin.left, width: b.width, height: b.height }))
+  /* Line boxes of the text only: a change can span whole elements (a new section),
+     whose own boxes would otherwise paint over the lines as blocks. */
+  const textRects = (r: Range): Box[] => {
+    const root = r.commonAncestorContainer
+    if (root.nodeType === Node.TEXT_NODE) return rects(r)
+    const out: Box[] = []
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue?.trim() || !r.intersectsNode(n)) continue
+      const sub = document.createRange()
+      sub.selectNodeContents(n)
+      if (n === r.startContainer) sub.setStart(n, r.startOffset)
+      if (n === r.endContainer) sub.setEnd(n, r.endOffset)
+      out.push(...rects(sub))
+    }
+    return out
+  }
   changeGroups.value = changeRanges.map((r) => {
-    const list = r.startContainer.isConnected && !r.collapsed ? rects(r) : []
+    const list = r.startContainer.isConnected && !r.collapsed ? textRects(r) : []
     return {
       boxes: list,
       top: list.length ? Math.min(...list.map((b) => b.top)) : 0,
@@ -2667,8 +2708,9 @@ const titleFor = (f: Finding) =>
   box-shadow: inset 0 -2px 0 var(--border-color-success, #099979);
 }
 
+/* Same green when it's the change in view: only the success-subtle background. */
 .ve-hl--added-active {
-  background-color: color-mix(in srgb, var(--border-color-success, #099979) 22%, var(--background-color-success-subtle, #dff2eb));
+  background-color: var(--background-color-success-subtle, #dff2eb);
 }
 
 .ve-hl-bar--added {

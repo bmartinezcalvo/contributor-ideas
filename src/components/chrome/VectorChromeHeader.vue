@@ -20,6 +20,7 @@ import UserSettingsPanel from '@/components/settings/UserSettingsPanel.vue'
 import VectorUserMenu from './VectorUserMenu.vue'
 import { useChromeSearchHandlers } from '@/composables/useChromeSearch'
 import { useConfig } from '@/composables/useConfig'
+import { readModeChanges } from '@/composables/useReadModeChanges'
 import { useWordmarkMainPageLink } from '@/composables/useWordmarkMainPageLink'
 import { DEFAULT_CHROME_NAV_TOOLS, type ChromeNavTool } from './headerNavTools'
 import { globalTheme } from '@/theme'
@@ -31,6 +32,8 @@ const chromeSearchHandlers = useChromeSearchHandlers()
 const wordmarkMainPageLink = useWordmarkMainPageLink()
 
 const { user } = useConfig()
+/** Mock settings → Others → "Icon-only tabs on desktop": header icons show their label on hover. */
+const labelOnHover = computed(() => readModeChanges.value.iconOnlyTabs)
 
 /** Fallback EN CDN SVGs — override via **`wordmarkSrc`** / **`taglineSrc`**. */
 const WIKIPEDIA_WORDMARK_EN =
@@ -289,9 +292,11 @@ function goToSavedPages(): void {
                 aria-label="Appearance"
                 aria-haspopup="dialog"
                 :aria-expanded="open"
+                :class="{ 'label-on-hover': labelOnHover }"
                 @click="toggle"
               >
                 <CdxIcon :icon="cdxIconAppearance" />
+                <span v-if="labelOnHover" class="label-on-hover__label">Appearance</span>
               </CdxButton>
             </template>
             <template #panel>
@@ -302,29 +307,49 @@ function goToSavedPages(): void {
             v-else-if="navHas('appearance')"
             weight="quiet"
             aria-label="Appearance"
+            :class="{ 'label-on-hover': labelOnHover }"
           >
             <CdxIcon :icon="cdxIconAppearance" />
+            <span v-if="labelOnHover" class="label-on-hover__label">Appearance</span>
           </CdxButton>
           <CdxButton
             v-if="navHas('notifications')"
             weight="quiet"
             aria-label="Notifications"
+            :class="{ 'label-on-hover': labelOnHover }"
           >
             <CdxIcon :icon="cdxIconBell" />
+            <span v-if="labelOnHover" class="label-on-hover__label">Notifications</span>
           </CdxButton>
-          <CdxButton v-if="navHas('notices')" weight="quiet" aria-label="Notices">
+          <CdxButton
+            v-if="navHas('notices')"
+            weight="quiet"
+            aria-label="Notices"
+            :class="{ 'label-on-hover': labelOnHover }"
+          >
             <CdxIcon :icon="cdxIconTray" />
+            <span v-if="labelOnHover" class="label-on-hover__label">Notices</span>
           </CdxButton>
           <CdxButton
             v-if="navHas('bookmarks')"
             weight="quiet"
             :aria-label="savedPagesTo ? 'Saved pages' : 'Bookmarks'"
+            :class="{ 'label-on-hover': labelOnHover }"
             @click="goToSavedPages"
           >
             <CdxIcon :icon="cdxIconBookmarkList" />
+            <span v-if="labelOnHover" class="label-on-hover__label">{{
+              savedPagesTo ? 'Saved pages' : 'Bookmarks'
+            }}</span>
           </CdxButton>
-          <CdxButton v-if="navHas('watchlist')" weight="quiet" aria-label="Watchlist">
+          <CdxButton
+            v-if="navHas('watchlist')"
+            weight="quiet"
+            aria-label="Watchlist"
+            :class="{ 'label-on-hover': labelOnHover }"
+          >
             <CdxIcon :icon="cdxIconWatchlist" />
+            <span v-if="labelOnHover" class="label-on-hover__label">Watchlist</span>
           </CdxButton>
           <div v-if="navHas('user')" class="vector-chrome-header__user-menu">
             <slot name="user-menu">

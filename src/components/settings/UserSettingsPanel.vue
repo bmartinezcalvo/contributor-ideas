@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import {
   CdxButton,
+  CdxCheckbox,
   CdxField,
   CdxProgressBar,
   CdxRadio,
@@ -13,6 +14,7 @@ import {
   CdxTooltip as vTooltip,
 } from '@wikimedia/codex'
 import { useRoute, useRouter } from 'vue-router'
+import { readModeChanges } from '@/composables/useReadModeChanges'
 
 import { preservedQueryFromLocationQuery } from '@/appearance'
 
@@ -268,6 +270,12 @@ const realEditedPagesLoading = computed(() => user.value === 'real' && realEdite
 
 const activeTab = ref('user-type')
 
+/* Others → Read mode changes */
+const iconOnlyTabs = computed({
+  get: () => readModeChanges.value.iconOnlyTabs,
+  set: (on: boolean) => (readModeChanges.value = { ...readModeChanges.value, iconOnlyTabs: on }),
+})
+
 const route = useRoute()
 const router = useRouter()
 
@@ -467,6 +475,14 @@ async function onRefreshRealEditedPages(): Promise<void> {
           >
             {{ radio.label }}
           </CdxRadio>
+        </CdxField>
+      </CdxTab>
+      <CdxTab name="others" label="Others">
+        <CdxField :is-fieldset="true" class="user-settings-panel__prototypes">
+          <template #label>Read mode changes</template>
+          <CdxCheckbox v-model="iconOnlyTabs">
+            Icon-only tabs on desktop
+          </CdxCheckbox>
         </CdxField>
       </CdxTab>
     </CdxTabs>
